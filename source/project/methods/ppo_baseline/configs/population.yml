@@ -1,0 +1,4 @@
+
+# Weight multiplier per generation of reference age.
+decay: 0.95
+

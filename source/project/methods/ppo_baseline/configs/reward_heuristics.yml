@@ -1,63 +1,10 @@
 
-# Initial tuning values, relative to terminal win/loss rewards of +1/-1.
-# Load this YAML in setup; pass its mapping to make_get_reward_heuristics.
-# These heuristics deliberately alter the learning objective.
-# Evaluate agents using the original, unshaped win rate.
-
-# Information scores multiply the per-unit detection weights below.
-# Each unit earns only increases in its highest precision seen this episode.
-# A zone -> exact upgrade earns (1.0 - 0.25) * the unit weight.
-# Reacquisition, slot shuffling, and round-end clearing cannot farm rewards.
-information precision:
-  row or column: 0.10
-  coloured zone: 0.25
-  exact position: 1.00
-
-# BLUE detecting RED. Internal identities are for reward computation only.
-# Anonymous coarse reports are attributed to active units consistent with them;
-# thus the scalar training reward can indirectly convey hidden information.
-BLUE detection weights:
-  submarine: 0.04
-  possub: 0.01
-
-# RED detecting BLUE.
-RED detection weights:
-  surface vessel: 0.03
-  helicopter: 0.02
-
-# Exposure is charged to the other team using the same information increment,
-# multiplied by this factor. It is smaller than the detector's reward.
-# Thus RED pays less for possub exposure than for submarine exposure.
-exposure penalty multiplier: 0.35
-
-escort:
-  radius: 4.0
-  reward per frigate per round: 0.005
-
+## 
 action costs:
-  helicopter: 0.001
-  submarine: 0.001
-
-detected attack bonus:
-  # Larger than a single detection reward. Paid for each legal fired shot
-  # at a live target supported by a current exact contact, hit or miss.
-  # RED square-directed shots qualify if their square contains such a target.
-  # Costs ammunition, but large bonuses can still encourage wasteful firing.
-  BLUE: 0.1
-  RED: 0.05
-  possub multiplier: 0.25
+  full team turn: 0.01
 
 annealing:
-  initial weight: 0 # 1.0
-  final weight: 0 # 0.1
+  initial weight: 1.0
+  final weight: 1.0
   start epoch: 1
   end epoch: 10000
-
-BLUE sensor hit rewards:
-  LFAS: 0.02
-  dip: 0.02
-
-action costs:
-  full team turn: 0.005
-
-terminal progress bonus: 0.25

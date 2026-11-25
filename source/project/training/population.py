@@ -30,6 +30,29 @@ def _set_parameter(config_dir: Path, filename: str, key: str, value: float) -> N
 
 ##
 
+def evaluate_population_history(trainer, test_references, epoch: int, settings: dict) -> None:
+    """Evaluate one candidate against the same frozen winners as its peers."""
+    from flax import serialization
+    from source.project.methods.ppo_baseline.evaluation import snapshot_agents
+
+    current = snapshot_agents(trainer)
+    trial = Path(settings["trial"])
+    scores = []
+    for ref in settings["winners"]:
+        frozen = serialization.from_bytes(current, Path(ref["snapshot"]).read_bytes())
+        result = test_references(
+            epoch=epoch, initial_agents=frozen, prior_agents=frozen,
+            run_prior=True, prior_epoch=ref["epoch"],
+        )["prior"]
+        rates = {team: float(result[team]["win_rate"]) for team in ("BLUE", "RED")}
+        scores.append({**ref, "win_rates": rates})
+    (trial / "panel.json").write_text(json.dumps(scores, allow_nan=False))
+    if settings["save snapshot"]:
+        (trial / "agents.msgpack").write_bytes(serialization.to_bytes(current))
+
+
+##
+
 def train_population(
     run_config: dict[str, Any],
     *,
@@ -49,6 +72,14 @@ def train_population(
     root = Path(__file__).resolve().parents[3]
     source = root / "source"
     configs = source / "project/methods/ppo_baseline/configs"
+    with (configs / "population.yml").open(encoding="utf-8") as file:
+        population_config = yaml.safe_load(file)
+    if not isinstance(population_config, dict) or "decay" not in population_config:
+        raise ValueError("population.yml must define decay.")
+    decay = population_config["decay"]
+    if isinstance(decay, bool) or not isinstance(decay, (int, float)) or not 0 < decay <= 1:
+        raise ValueError("population.yml decay must be a number in (0, 1].")
+    reference_decay = float(decay)
     parameters = {
         "learning_rate": "opt_action.yml",
         "entropy_coefficient": "ppo.yml",
@@ -78,6 +109,7 @@ def train_population(
         for _ in range(members - 1)
     ]
     checkpoints = [initial] * members
+    winners: list[dict[str, Any]] = []
     history = output / "population.jsonl"
     print(f"Population results in {output}", flush=True)
 
@@ -96,6 +128,8 @@ def train_population(
                 **run_config,
                 "checkpoint": checkpoints[member],
                 "epochs": epoch,
+                "pbt panel": {"trial": str(trial), "winners": list(winners),
+                              "save snapshot": generation < generations},
                 "checkpoint dictionary": {"interval": epoch},
                 "test dictionary": {
                     "against initial": {"interval": epoch},
@@ -137,9 +171,21 @@ def train_population(
             rates = {team: float(record[f"evaluation/initial/{team}/win_rate"]) for team in ("BLUE", "RED")}
             if any(not 0 <= rate <= 1 for rate in rates.values()):
                 raise ValueError(f"Incomplete reference evaluation in {logs}")
+            panel_file = trial / "panel.json"
+            if not panel_file.is_file():
+                raise RuntimeError("Missing PBT evaluation hook in source/project/training/train.py")
+            references = [{"epoch": 0, "win_rates": rates}, *json.loads(panel_file.read_text())]
+            weights = [reference_decay ** age for age in reversed(range(len(references)))]
+            total_weight = sum(weights)
+            for ref, weight in zip(references, weights):
+                ref["weight"] = weight / total_weight
+            rates = {
+                team: sum(ref["weight"] * ref["win_rates"][team] for ref in references)
+                for team in ("BLUE", "RED")
+            }
             result = dict(generation=generation, member=member, epoch=epoch,
                           parent_checkpoint=checkpoints[member], checkpoint=str(saved[0]),
-                          parameters=settings[member].copy(), win_rates=rates,
+                          parameters=settings[member].copy(), win_rates=rates, references=references,
                           score=sum(rates.values()) / 2)
             results.append(result)
             print(f"Generation {generation} | member {member} | score={result['score']:.4f}", flush=True)
@@ -162,6 +208,9 @@ def train_population(
             )
         if generation == generations:
             break
+        winner_dir = output / f"generation_{generation:03}" / f"member_{best['member']:02}"
+        winners.append({"epoch": epoch, "member": best["member"],
+                        "snapshot": str(winner_dir / "agents.msgpack")})
         for row in results:
             checkpoints[row["member"]] = row["checkpoint"]
         count = max(1, members // 4)

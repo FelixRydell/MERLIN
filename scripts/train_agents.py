@@ -41,7 +41,7 @@ def main() -> None:
         ## configs/agents.yml
         "BLUE full info": True,
         "RED full info": True,
-        "batch size": 256,
+        "batch size": 64,
         # Decisions per environment collected before an update.
         "rollout steps": 256, # Full: 1440
         "optimization step length": 128,
@@ -100,8 +100,8 @@ def main() -> None:
         train_population(
             run_config,
             members=4,
-            generations=4,
-            epochs_per_generation=50,
+            generations=8,
+            epochs_per_generation=20,
             search_seed=123,
         )
     else:
