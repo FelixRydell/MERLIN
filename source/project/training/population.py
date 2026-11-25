@@ -142,6 +142,7 @@ def train_population(
                           parameters=settings[member].copy(), win_rates=rates,
                           score=sum(rates.values()) / 2)
             results.append(result)
+            print(f"Generation {generation} | member {member} | score={result['score']:.4f}", flush=True)
             with history.open("a") as file:
                 file.write(json.dumps(result, allow_nan=False) + "\n")
 
@@ -151,6 +152,14 @@ def train_population(
         best = results[0]
         (output / "best.json").write_text(json.dumps(best, indent=2) + "\n")
         print(f"Generation {generation}: best member {best['member']}, score {best['score']:.3f}", flush=True)
+        print("Rank  Member   Score   Gap to best   BLUE win   RED win", flush=True)
+        for rank, row in enumerate(results, start=1):
+            gap = 100 * (best["score"] - row["score"])
+            print(
+                f"{rank:4d}  {row['member']:6d}  {row['score']:.4f}  {gap:8.2f} pp"
+                f"  {row['win_rates']['BLUE']:9.1%}  {row['win_rates']['RED']:8.1%}",
+                flush=True,
+            )
         if generation == generations:
             break
         for row in results:
