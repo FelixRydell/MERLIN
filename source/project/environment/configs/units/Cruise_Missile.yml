@@ -1,0 +1,7 @@
+
+## configs/units/Cruise_Missile.yml
+"range": "13x13" # centred on the firing submarine
+"probability hit": 0.3 # success probability per missile
+"damage": 0.5 # health removed per successful hit
+"can fire from deep": True
+"slameye detection probability": 0.5 # per launch per eligible airborne helicopter

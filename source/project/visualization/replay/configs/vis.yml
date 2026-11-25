@@ -1,0 +1,7 @@
+
+## visualization/configs/vis.yml
+time between frames: 0.5  # Seconds per decision.
+total size: [16, 10]
+board size: [24, 24]
+BLUE show units: true
+RED show units: true

@@ -1,0 +1,52 @@
+
+## configs/units/Kilo_SSK.yml
+"actions": {
+  "periscope": True,
+  "active sonar": True,
+  "torpedo": True,
+}
+"speeds": { # squares per turn
+
+  "quiet": {
+
+    "stationary": 0,
+    "slow speed": 0.5,
+    "medium speed": 1
+
+  }
+
+}
+"damaged maximum speed": 0.5 # after one Stingray hit
+"battery": {
+
+  "full charge": 30, # battery units
+  "depletion": 10, # units consumed per round at speed 1
+  "snort recharge": 3, # units restored per round while snorting
+  "snort maximum speed": 0.5 # no simultaneous depletion and recharge
+
+}
+"torpedo": {
+
+  "weapon": "Torpedo", # shared weapon config
+  "ammunition": 10, # initial torpedo count
+  "shots per turn": 2
+
+}
+"passive sonar sensor": {
+
+  "available": True # receives surface-vessel movement announcements
+
+}
+"active sonar sensor": {
+
+  "available": True,
+  "probability hit": 0.8 # successful search reveals vessels in the coloured zone
+
+}
+"periscope sensor": {
+
+  "available": True,
+  "probability hit": 0.5 # successful search reveals vessel positions and types
+
+}
+"health": 1 # initial health; two Stingray hits

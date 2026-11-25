@@ -1,0 +1,6 @@
+
+## configs/params_deploy.yml
+hidden_dims: [128, 128]
+embedding_dim: 16
+head_hidden_dim: 128
+value_hidden_dim: 128

@@ -1,0 +1,58 @@
+
+## configs/units/Akula_SSN.yml
+"actions": {
+  "periscope": True,
+  "active sonar": True,
+  "torpedo": True,
+  "cruise missile": True, 
+}
+"speeds": { # squares per turn
+
+  "quiet": {
+
+    "stationary": 0,
+    "slow speed": 0.5,
+    "medium speed": 1
+
+  },
+
+  "detectable": {
+
+    "maximum speed": 2 # triggers passive-sonar announcement
+
+  }
+
+}
+"damaged maximum speed": 0.5 # after one Stingray hit
+"torpedo": {
+
+  "weapon": "Torpedo", # shared weapon config
+  "ammunition": 15, # initial torpedo count
+  "shots per turn": 2
+
+}
+"cruise missile": {
+
+  "weapon": "Cruise_Missile", # shared weapon config
+  "ammunition": 15, # initial missile count
+  "shots per turn": 6
+
+}
+"passive sonar sensor": {
+
+  "available": True # receives surface-vessel movement announcements
+
+}
+"active sonar sensor": {
+
+  "available": True,
+  "probability hit": 0.8 # successful search reveals vessels in the coloured zone
+
+}
+"periscope sensor": {
+
+  "available": True,
+  "probability hit": 0.5 # successful search reveals vessel positions and types
+
+}
+"health": 1 # initial health; two Stingray hits

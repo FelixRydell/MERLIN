@@ -1,0 +1,51 @@
+
+## configs/units/Type_23_Frigate.yml
+"actions": {
+  "lfas": True,
+  "mtls": True
+}
+"speeds": { # squares per turn
+  
+  "quiet": {
+  
+    "stationary": 0,
+    "slow speed": 0.5,
+    "medium speed": 1,
+  
+  },
+  
+  "detectable": {
+  
+    "maximum speed": 2
+  
+  }
+
+}
+"health": 1 # initial health points
+"host": {
+
+  "merlin": True, # can host Merlin
+  "wildcat": True, # can host Wildcat
+  "aircraft": 1 # maximum aircraft on deck simultaneously
+
+}
+"lfas": {
+
+  "activation speed": 0.5, # required frigate speed
+  "range": "lfas", # coverage matrix name
+  "detection probability": { # base probabilities before slope modifiers
+    
+    "stationary target": 0.4, # target did not move last turn
+    "moving target": 0.8, # target moved last turn
+
+  },
+  "independent rolls": True # separate detection roll per target
+
+}
+"mtls": {
+
+  "probability hit": 0.3, # success probability per torpedo
+  "attacks per turn": 2, # maximum torpedoes fired per turn
+  "damage": 0.5 # health removed per successful hit
+
+}

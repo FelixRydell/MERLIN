@@ -1,0 +1,5 @@
+
+## configs/units/Stingray_Torpedo.yml
+"range": "3x3" # attack range relative to the drop square
+"probability hit": 0.3 # success probability per torpedo
+"damage": 0.5 # health removed per successful hit

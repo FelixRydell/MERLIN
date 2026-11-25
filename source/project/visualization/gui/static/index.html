@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Merlin · environment debugger</title>
+<link rel="stylesheet" href="/static/style.css?v=8">
+</head>
+<body>
+<header><div><h1>MERLIN</h1><small>Environment debugger · solo control of BLUE and RED</small></div><span id="connection">Connecting…</span></header>
+<main>
+<div id="message" role="status" aria-live="polite" hidden><span id="messageText"></span><button id="dismissMessage" type="button" aria-label="Dismiss message">×</button></div>
+<div class="toolbar">
+ <strong id="phaseStatus">Connecting to the Python environment…</strong>
+ <label class="inline">View <select id="perspective"><option value="ALL">Omniscient</option><option value="TURN">Follow active team</option><option value="BLUE">BLUE</option><option value="RED">RED</option></select></label>
+ <button id="undo" disabled>Undo action</button><button id="export" disabled>Export replay</button>
+ <button id="import">Import replay</button><input id="replayFile" type="file" accept=".json,application/json" hidden>
+ <button id="new">New deployment</button><button id="forget">Reconnect fresh</button>
+</div>
+<div id="layout">
+ <aside>
+  <section id="deploymentPanel" hidden>
+   <h2 id="deploymentHeading">BLUE deployment</h2>
+   <p id="deploymentHint">Place BLUE first, then confirm to continue to RED.</p>
+   <label for="seed">Random seed</label><input id="seed" type="number" min="0" max="4294967295" value="0">
+   <div id="hosts"></div>
+   <p id="deploymentRowsHelp"></p>
+   <div id="redDeploymentWSM" hidden><h3>RED waterspace management</h3>
+   <div id="deploymentBoundaries"></div>
+   <div class="wsm-table-wrap"><table id="deploymentAllocations"><thead><tr><th>Region</th><th>Shallow</th><th>Deep</th></tr></thead><tbody></tbody></table></div>
+   <label class="inline"><input type="checkbox" id="wsmConfirmed"> RED confirms this WSM allocation</label></div>
+   <p id="deploymentWsmError" role="status"></p>
+   <details><summary>Deployment JSON and waterspace</summary><p>Coordinates are zero-based [x,y]. Boundaries count squares left/below. Allocation columns are [shallow, deep]; values are submarine IDs, Kilos first. The submarine count means unallocated.</p><textarea id="deploymentJson" rows="16" spellcheck="false"></textarea><button id="previewDeployment">Preview JSON</button></details>
+   <button id="deploy" class="primary">Deploy and start round 1</button>
+  </section>
+  <section>
+   <h2>Units <span id="teamBadge"></span></h2><div id="units"></div>
+   <p id="selection">Select a unit.</p>
+   <div id="actionPanel" hidden>
+    <label for="action">Action</label><select id="action"></select>
+    <div id="choiceControls"><label for="choice">Choice</label><select id="choice"></select></div>
+    <p id="choiceHelp"></p>
+    <details><summary>Why actions are unavailable</summary><ul id="unavailableActions"></ul></details>
+    <label class="inline"><input id="rawMode" type="checkbox"> Raw validation mode (allows invalid actions)</label>
+    <input id="rawChoice" type="number" min="0" value="0" hidden aria-label="Raw action choice">
+    <button id="execute" class="primary">Execute action</button>
+    <p class="muted">The Python environment validates every action. A rejected action preserves state and RNG.</p>
+   </div>
+   <details><summary>Selected unit state</summary><pre id="unitState">No unit selected.</pre></details>
+  </section>
+  <section id="contactPanel" hidden>
+   <h2>Contact details</h2><p id="contactTitle"></p><div id="contactAlternatives"></div><dl id="contactDetails"></dl>
+   <button id="closeContact">Close details</button>
+  </section>
+  <section id="broadcastPanel" hidden>
+   <h2>Comms broadcast</h2><p>Amend waterspace using the same allocation encoding as deployment.</p>
+   <textarea id="waterspace" rows="8" spellcheck="false" aria-label="Waterspace amendment JSON"></textarea>
+   <button id="broadcast">Broadcast and amend WSM</button>
+  </section>
+  <section id="finishPanel" hidden>
+   <h2>Finish turn</h2><p>Choose the final course and speed. Aircraft on deck move with their host.</p>
+   <div id="movements"></div><button id="finish" class="primary">Apply movement and finish turn</button>
+  </section>
+ </aside>
+ <div>
+  <section>
+   <div class="board-heading"><h2>Operations board <small>24 × 24</small></h2><span id="viewLabel"></span></div>
+   <p id="boardHint">Choose a unit in the list or on the board.</p>
+   <p id="announcements" class="muted"></p>
+   <div class="search-controls"><label class="inline"><input id="showSearch" type="checkbox" checked> Search area</label>
+   <span id="searchLabel">Select a search in the event log.</span><button id="clearSearch">Clear area</button></div>
+   <div class="board-wrap"><div id="board" aria-label="Merlin game board"></div></div>
+   <p class="legend"><span class="blue-dot">■</span> BLUE unit · <span class="red-dot">■</span> RED unit · ? possub · S Sub · N NonSub · ◇ number of contacts (click to inspect) · team-coloured dotted centre lines + lit axis labels = passive sonar · white outline = labelled sensor search area · faded = inactive · hatching = slope</p>
+  </section>
+  <section><h2>Event log</h2><div id="events"><p>No actions yet.</p></div></section>
+  <details class="inspector"><summary>State inspector · selected perspective</summary><pre id="inspector">Waiting for environment.</pre></details>
+ </div>
+</div>
+</main>
+<script src="/config.js?v=7"></script><script src="/static/board.js?v=7"></script><script src="/static/app.js?v=7"></script>
+</body>
+</html>

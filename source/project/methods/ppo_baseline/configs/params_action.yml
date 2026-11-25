@@ -1,0 +1,24 @@
+# Shared architecture for BLUE and RED. Head sizes come from the environment.
+# Parameter storage, recurrent state and policy/value outputs remain float32.
+dtype: float32  # float32 or bfloat16 for encoder/hidden computations
+
+history_dim: 256
+
+# Board encoder
+cnn_channels: [32, 64, 64]
+cnn_kernel_size: [3, 3]
+cnn_strides: [1, 1]
+cnn_padding: SAME
+board_dim: 256
+
+# Numeric features and fused observation/history encoding
+numeric_dims: [128]
+fusion_dims: [256]
+
+# Autoregressive action heads
+embedding_dim: 32
+head_hidden_dim: 128
+action_encoding_dim: 128
+
+# Value head
+value_hidden_dim: 128

@@ -1,0 +1,6 @@
+
+## ppo_baseline/capabilities.yml
+"agent training": True
+"visualize game": True
+"belief model": False
+"test time search": False

@@ -1,0 +1,43 @@
+
+## configs/scenarios/game_setting.yml
+"board size": [24, 24]
+"step time": 20 # minutes
+"termination step": 24  # 480 
+"continental shelf": True
+"ASW commander": {
+
+  "starting rows": [20, 21, 22, 23, 24],
+  "num of type 23 frigates": 2,
+  "num of wave class rfas": 1,
+  "num of merchant ships": 2,
+  "num of merlin mk2s": 2,
+  "num of wildcats": 1,  
+  "mission essential unit": "wave class rfa",
+  "mission essential unit goal rows": [1],
+  "merlin square budget": 7,
+  "merlin square dip cost": 3,
+  "wildcat square budget": 7,
+  "dip success probability": 0.5, 
+  "stingray success": 0.3,
+  "max merlins per frigate": 1,
+  "max wildcats per frigate": 1,
+  "max merlins per wave class": 1,
+  "max wildcats per wave class": 0,
+  "max total helis on frigate": 1,
+  "max total helis on wave class": 1
+
+} 
+"Submarine commander": {
+
+  "starting rows": [1, 2, 3, 4],
+  "num of kilo ssks": 1,
+  "num of akula ssns": 1,
+  "num of nonsubs": 5,
+  "waterspace management": True, 
+  "num vertical divisions": 1,
+  "num horizontal divisions": 1,
+  "mast detection probability": 0.5
+
+} 
+turn_priority: "ASW commander"
+

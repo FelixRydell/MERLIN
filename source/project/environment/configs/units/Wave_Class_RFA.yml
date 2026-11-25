@@ -1,0 +1,28 @@
+
+## configs/units/Wave_Class_RFA.yml
+"actions": {
+}
+"speeds": { # squares per turn
+
+  "quiet": {
+
+    "stationary": 0,
+    "slow speed": 0.5
+
+  },
+
+  "detectable": {
+
+    "maximum speed": 1
+
+  }
+
+}
+"health": 1 # initial health points
+"host": {
+
+  "merlin": True, # can host Merlin
+  "wildcat": False, # cannot host Wildcat
+  "aircraft": 1 # maximum aircraft on deck simultaneously
+
+}

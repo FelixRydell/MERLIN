@@ -1,0 +1,6 @@
+
+## ataraxos/capabilities.yml
+"agent training": True
+"visualize game": True
+"belief model": True
+"test time search": True

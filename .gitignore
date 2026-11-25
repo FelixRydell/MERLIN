@@ -1,0 +1,8 @@
+.mer-env/
+.old/
+__pycache__/
+.pytest_cache/
+*.sqlite3
+*.sqlite3-*
+.merlin_backups/
+runs/

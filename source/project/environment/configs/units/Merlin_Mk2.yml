@@ -1,0 +1,52 @@
+
+## configs/units/Merlin_Mk2.yml
+"actions": {
+  "afbf": True,
+  "launch": True,
+  "move": True, 
+  "dip": True, 
+  "attack": True,
+  "recover": True, 
+  "resupply": True 
+}
+"launch time from deck alert": 0 # minutes
+"maximum time at deck alert": 240 # minutes before AF/BF is required
+"speed": {
+
+  "squares": 7,
+  "turns": 1
+
+}
+"endurance": { # flight minutes by ammunition load
+
+  "0 ammo": 200,
+  "1 ammo": 160,
+  "2 ammo": 120
+
+}
+"rearm time": 60 # minutes for refuelling and rearming
+"successful launch probability": 0.6 # cold-launch serviceability
+"sonar": {
+
+  "range": "3x3", # centred on the Merlin
+  "dip cost": 3, # movement-budget steps per dip
+  "detection probability": {
+
+    "same square": 1.0,
+    "adjacent square": 0.5
+
+  },
+  "independent rolls": True, # separate detection roll per target
+  "reclassification success probability": 0.6 # per possub per reclassification dip
+
+}
+"maximum ammunition load": 2 # Stingray torpedoes
+"AF/BF duration": 20 # minutes
+"failed launch delay": { # [conditional probability, minutes]
+
+  "big delay": [0.1, 120],
+  "mid delay": [0.2, 60],
+  "small delay": [0.7, 20]
+
+}
+"weapon": "Stingray_Torpedo" # range, hit probability and damage in its config

@@ -1,0 +1,37 @@
+
+## configs/units/Wildcat.yml
+"actions": {
+  "afbf": True,
+  "launch": True,
+  "move": True, 
+  "attack": True,
+  "recover": True, 
+  "resupply": True 
+}
+"launch time from deck alert": 0 # minutes
+"maximum time at deck alert": 240 # minutes before AF/BF is required
+"speed": {
+
+  "squares": 7,
+  "turns": 1
+
+}
+"endurance": { # flight minutes by ammunition load
+
+  "0 ammo": 120, # can be used to transport Wildcat to other Merlin
+  "1 ammo": 100,
+  "2 ammo": 80
+
+}
+"rearm time": 60 # minutes for refuelling and rearming
+"successful launch probability": 0.6 # cold-launch serviceability
+"maximum ammunition load": 2 # Stingray torpedoes
+"AF/BF duration": 20 # minutes
+"failed launch delay": { # [conditional probability, minutes]
+
+  "big delay": [0.1, 120],
+  "mid delay": [0.2, 60],
+  "small delay": [0.7, 20]
+
+}
+"weapon": "Stingray_Torpedo" # range, hit probability and damage in its config

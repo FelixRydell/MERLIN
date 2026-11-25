@@ -1,0 +1,6 @@
+
+## configs/units/Torpedo.yml
+"range": "3x3" # centred on the firing submarine
+"probability hit": 0.7 # success probability per torpedo
+"damage": 1 # health removed per successful hit
+"can fire from deep": True

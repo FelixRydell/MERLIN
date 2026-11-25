@@ -1,0 +1,6 @@
+
+## configs/units/Non_Sub.yml
+actions: {
+}
+"health": 0.5 # destroyed by one Stingray hit
+"movable": False # remains in its deployment square

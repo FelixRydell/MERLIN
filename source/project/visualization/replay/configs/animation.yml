@@ -1,0 +1,6 @@
+
+## visualization/replay/configs/animation.yml
+show contacts: true
+trail steps: 12
+final hold seconds: 1.5
+dpi: 100

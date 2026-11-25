@@ -1,0 +1,22 @@
+# PPO settings. gamma remains in agents_config and must match rollout collection.
+# Discount per global decision, shared by rollout collection and GAE.
+gamma: 0.99
+gae_lambda: 0.95
+clip_epsilon: 0.2
+value_clip_epsilon: 0.2   # null disables value clipping
+value_coefficient: 0.5
+entropy_coefficient: 0.02
+normalize_advantages: true
+
+# Action minibatches contain whole contiguous recurrent sequences.
+epochs: 2
+sequence_length: 16
+minibatch_sequences: 16
+
+# Deployment minibatches contain completed games and all their placements.
+deployment_epochs: 4
+deployment_minibatch_games: 32
+
+# mmd
+# mmd: true
+# mmd_prox_coefficient: 1.0

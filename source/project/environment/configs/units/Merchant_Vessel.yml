@@ -1,0 +1,22 @@
+
+## configs/units/Merchant_Vessel.yml
+actions: {
+}
+"speeds": { # squares per turn
+
+  "detectable": {
+
+    "fixed speed": 1
+
+  }
+
+}
+"course": [0, -1] # fixed southward movement
+"health": 1 # initial health points
+"host": {
+
+  "merlin": False,
+  "wildcat": False,
+  "aircraft": 0
+
+}

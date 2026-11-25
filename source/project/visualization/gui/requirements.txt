@@ -1,0 +1,3 @@
+# Additional GUI dependencies; use the project's existing JAX/PyYAML environment.
+fastapi
+uvicorn
