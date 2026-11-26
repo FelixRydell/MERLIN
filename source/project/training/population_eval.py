@@ -19,7 +19,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import serialization
-
+from collections.abc import Callable
 
 ##
 
@@ -56,19 +56,25 @@ def run(spec: dict[str, Any]) -> dict[str, Any]:
     callbacks = make_ppo_rollout_callbacks(
         env, trainer.get_obs_B, trainer.get_obs_R, top_p=config["evaluation"].get("top p", 1.0),
     )
-    common = dict(
-        env=env, infer_sample_dep_B=trainer.infer_sample_dep_B, infer_sample_dep_R=trainer.infer_sample_dep_R,
-        get_dummy_hist_B=trainer.get_dummy_hist_B, get_dummy_hist_R=trainer.get_dummy_hist_R,
-        get_reward=_terminal_reward(env), config=settings,
-    )
-    evaluate_neural = make_evaluate_agents(
-        infer_sample_act_B=callbacks["infer_sample_act_B"],
-        infer_sample_act_R=callbacks["infer_sample_act_R"], **common,
-    )
-    evaluate_north = make_evaluate_agents(
-        infer_sample_act_B=make_drive_north_blue(env),
-        infer_sample_act_R=callbacks["infer_sample_act_R"], **common,
-    )
+        ##
+
+    def build_evaluator(infer_sample_act_B: Callable[..., Any]):
+        return make_evaluate_agents(
+            env=env,
+            infer_sample_act_B=infer_sample_act_B,
+            infer_sample_act_R=callbacks["infer_sample_act_R"],
+            infer_sample_dep_B=trainer.infer_sample_dep_B,
+            infer_sample_dep_R=trainer.infer_sample_dep_R,
+            get_dummy_hist_B=trainer.get_dummy_hist_B,
+            get_dummy_hist_R=trainer.get_dummy_hist_R,
+            get_reward=_terminal_reward(env),
+            config=settings,
+        )
+
+    ##
+
+    evaluate_neural = build_evaluator(callbacks["infer_sample_act_B"])
+    evaluate_north = build_evaluator(make_drive_north_blue(env))
 
     ##
 
@@ -88,8 +94,8 @@ def run(spec: dict[str, Any]) -> dict[str, Any]:
     ## Participants: (name, params, can play BLUE neural, can play RED, scripted BLUE?)
     members = {m["name"]: load(m["snapshot"]) for m in spec["members"]}
     anchors = {"initial": initial}
-    anchors.update({a["name"]: load(a["snapshot"]) for a in spec.get("anchors", [])})
-    key = jax.random.fold_in(jax.random.PRNGKey(spec["seed"]), 0x504254)
+    anchors.update({a["name"]: load(a["snapshot"]) for a in spec.get("anchors", [])})    
+    root_key = jax.random.fold_in(jax.random.PRNGKey(spec["seed"]), 0x504254)
 
     blues = [(name, params, False) for name, params in {**members, **anchors}.items()]
     blues.append(("drive_north", initial, True))   # scripted actions, initial BLUE deployment
@@ -102,6 +108,7 @@ def run(spec: dict[str, Any]) -> dict[str, Any]:
                 continue
             if blue_name not in members and red_name not in members:
                 continue  # anchor-vs-anchor results are not needed for ranking
+            key = jax.random.fold_in(root_key, len(matches))
             start = time.perf_counter()
             evaluate = evaluate_north if scripted else evaluate_neural
             result = evaluate(states(blue_params, red_params), key)["BLUE"]

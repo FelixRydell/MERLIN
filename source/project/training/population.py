@@ -167,6 +167,7 @@ def train_population(
             "anchors": [{"name": f"winner_g{w['generation']:03}", "snapshot": w["snapshot"]}
                         for w in winners[-league_size:]] if league_size else [],
             "games": evaluation_games,
+            "max steps": run_config["evaluation"]["max steps"],
             "seed": search_seed,
             "output": str(generation_dir / "crossplay.json"),
         }
