@@ -78,7 +78,7 @@ def train_population(
       * every member's BLUE vs every other member's RED (and vice versa);
       * anchors: the epoch-0 agents, a scripted drive-north BLUE, and the
         winners of the last `league_size` generations;
-      * one shared evaluation key for every match (paired comparison);
+      * a separate, reproducible evaluation key for every match;
       * score = min(mean BLUE win rate, mean RED win rate), so a setting
         cannot win by letting one side collapse.
     """

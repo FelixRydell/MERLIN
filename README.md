@@ -119,7 +119,8 @@ wrote, so it could not complete a generation. It now works as follows.
     generations, and a scripted **drive-north BLUE** (`methods/ppo_baseline/scripted.py`). The
     scripted BLUE only finishes turns and moves every ship north at top speed; it tests whether RED
     can intercept.
-* Every match uses the same evaluation key (paired comparison).
+* Every match gets its own evaluation key, derived from the spec's `seed` and the match's position in
+  the match list. Matches are independent samples, and reruns with the same seed are reproducible.
 * Score = `min(mean BLUE win rate, mean RED win rate)`, so a setting cannot win by letting one side
   collapse.
 * Settings live in `methods/ppo_baseline/configs/population.yml` (`evaluation games`, `league size`).
