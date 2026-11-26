@@ -103,6 +103,9 @@ def main() -> None:
             generations=10,
             epochs_per_generation=50,
             search_seed=123,
+            # Members trained at the same time (they share the GPU). Capped at
+            # run time by free RAM, about 8-9 GiB per member: see the README.
+            parallel_members=4,
         )
     else:
         from source.project.training.train import train

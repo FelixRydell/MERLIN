@@ -146,11 +146,11 @@ far: KL 0.1–0.18 and clip fraction 0.5–0.65, both rising over training. The 
 
 ## Parallel population members
 
-`population.yml` `parallel members` (default 1) trains up to that many members of a generation at
-the same time. They share the GPU. Each parallel member starts with
+`train_population(..., parallel_members=N)` (default 1; set in `scripts/train_agents.py`) trains
+up to N members of a generation at the same time. They share the GPU. Each parallel member starts with
 `XLA_PYTHON_CLIENT_PREALLOCATE=false`, because by default JAX reserves 75% of the GPU per process.
 
-The real number running at once is capped by RAM: `floor(MemAvailable / member memory GiB)`,
+The real number running at once is capped by RAM: `floor(MemAvailable / member_memory_gib)` (default 9),
 checked at the start of each generation, and the run prints a line when it caps. One member peaks
 at about 8 GiB of CPU RAM (batch size 64, rollout steps 256). With WSL's default memory limit
 (half the PC's RAM) only one or two fit. Raise the limit in `%UserProfile%\.wslconfig`

@@ -105,12 +105,14 @@ def train_population(
     search_seed: int = 123,
     evaluation_games: int = 128,
     league_size: int = 3,
+    parallel_members: int = 1,
+    member_memory_gib: float = 9.0,
 ) -> Path:
-    """Run PPO trials, up to population.yml "parallel members" at a time.
+    """Run PPO trials, up to `parallel_members` at a time.
 
     The population budget overrides run_config['epochs']. Parallel trials share
     the GPU, so each is started with XLA_PYTHON_CLIENT_PREALLOCATE=false, and
-    the concurrency is capped by available RAM ("member memory GiB" each).
+    the concurrency is capped by available RAM (`member_memory_gib` each).
     Selection after each generation uses CROSS-PLAY plus fixed anchors, run by
     population_eval.py in a separate process:
       * every member's BLUE vs every other member's RED (and vice versa);
@@ -138,12 +140,12 @@ def train_population(
     league_size = int(population_config.get("league size", league_size))
     if evaluation_games < 1 or league_size < 0:
         raise ValueError("population.yml: evaluation games >= 1 and league size >= 0 required.")
-    parallel = population_config.get("parallel members", 1)
-    member_memory = population_config.get("member memory GiB", 9)
+    parallel = parallel_members
+    member_memory = member_memory_gib
     if type(parallel) is not int or parallel < 1:
-        raise ValueError("population.yml: parallel members must be a positive integer.")
+        raise ValueError("parallel_members must be a positive integer.")
     if isinstance(member_memory, bool) or not isinstance(member_memory, (int, float)) or member_memory < 0:
-        raise ValueError("population.yml: member memory GiB must be a nonnegative number.")
+        raise ValueError("member_memory_gib must be a nonnegative number.")
     parameters = {
         "learning_rate": "opt_action.yml",
         "entropy_coefficient.BLUE": "ppo.yml",
