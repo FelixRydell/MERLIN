@@ -5,6 +5,5 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 .merlin_backups/
-runs/.venv/
 .venv/
 runs/

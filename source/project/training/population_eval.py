@@ -6,9 +6,9 @@
 # Run as:  python -m source.project.training.population_eval <spec.json>
 #
 # The spec names member snapshots (agents.msgpack written at the end of each
-# trial) and anchor opponents. Every BLUE plays every RED it is paired with,
-# using ONE shared evaluation key, so all matches see identical deployment and
-# environment random streams (paired comparison). Results go to spec["output"].
+# trial) and anchor opponents. Every BLUE plays every RED it is paired with.
+# Each match gets its own evaluation key (spec["seed"] folded with the match's
+# index), so matches are independent but reproducible. Results go to spec["output"].
 
 import json
 import sys
