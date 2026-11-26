@@ -143,3 +143,19 @@ far: KL 0.1–0.18 and clip fraction 0.5–0.65, both rising over training. The 
   applies to both teams. Each team's coefficient covers its action and deployment policies. RED's
   action entropy collapsed (3.8 → 2.2) while BLUE's did not. The population search tunes
   `entropy_coefficient.BLUE` and `entropy_coefficient.RED` separately, alongside `learning_rate`.
+
+## Parallel population members
+
+`population.yml` `parallel members` (default 1) trains up to that many members of a generation at
+the same time. They share the GPU. Each parallel member starts with
+`XLA_PYTHON_CLIENT_PREALLOCATE=false`, because by default JAX reserves 75% of the GPU per process.
+
+The real number running at once is capped by RAM: `floor(MemAvailable / member memory GiB)`,
+checked at the start of each generation, and the run prints a line when it caps. One member peaks
+at about 8 GiB of CPU RAM (batch size 64, rollout steps 256). With WSL's default memory limit
+(half the PC's RAM) only one or two fit. Raise the limit in `%UserProfile%\.wslconfig`
+(`[wsl2]` / `memory=28GB`), then run `wsl --shutdown`.
+
+In parallel mode, member output goes only to `generation_*/member_*/train.log`; the main log gets
+a start and a finish line per member. The memory line in each `train.log` covers that member's
+process only.

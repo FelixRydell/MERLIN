@@ -1,6 +1,12 @@
-
 # Population search selection (see training/population.py).
-# Games per cross-play match; every match uses the same evaluation seed.
+# Games per cross-play match; each match gets its own reproducible evaluation key.
 evaluation games: 128
 # Number of previous generation winners kept as fixed opponents.
 league size: 3
+
+# Members trained at the same time (they share the GPU). The actual number is
+# also capped by available RAM: floor(MemAvailable / member memory GiB), so a
+# setting that does not fit falls back to fewer at a time instead of crashing.
+# One member peaks at about 8 GiB of CPU RAM (batch size 64, rollout steps 256).
+parallel members: 4
+member memory GiB: 9
