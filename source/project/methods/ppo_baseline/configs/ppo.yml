@@ -1,5 +1,6 @@
-# PPO settings. gamma remains in agents_config and must match rollout collection.
-# Discount per global decision, shared by rollout collection and GAE.
+# PPO settings. gamma must match rollout collection (shared by rollout and GAE).
+# Both gamma and gae_lambda are applied once per ROUND, never per decision:
+# inside a round the GAE trace is an undiscounted, un-decayed sum.
 gamma: 0.99
 gae_lambda: 0.95
 clip_epsilon: 0.2
@@ -9,7 +10,7 @@ entropy_coefficient: 0.02
 normalize_advantages: true
 
 # Action minibatches contain whole contiguous recurrent sequences.
-epochs: 2
+# The number of passes over each rollout is the run config's "reuse".
 sequence_length: 16
 minibatch_sequences: 16
 

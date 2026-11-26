@@ -1,4 +1,6 @@
 
-# Weight multiplier per generation of reference age.
-decay: 0.95
-
+# Population search selection (see training/population.py).
+# Games per cross-play match; every match uses the same evaluation seed.
+evaluation games: 128
+# Number of previous generation winners kept as fixed opponents.
+league size: 3

@@ -74,3 +74,53 @@ These logs are suitable inputs for a later `visualization/replay/` renderer. MP4
 ## Checks performed
 
 Python syntax, frontend JavaScript syntax/geometry, surgical environment preparation, controller transaction/replay behaviour, and serialization/perspective checks were exercised locally. Environment arithmetic used a NumPy adapter because JAX, FastAPI, and Uvicorn are unavailable in the execution environment. Full JAX/WebSocket integration must therefore be verified in your existing project environment. The server never substitutes mock game rules when real dependencies are unavailable.
+
+# Training changes (PPO baseline)
+
+## Discounting: gamma and lambda per round
+
+`gamma` and `gae_lambda` (both in `methods/ppo_baseline/configs/ppo.yml`) are applied once per
+**round**, never per decision. Inside a round the GAE trace is an undiscounted, un-decayed sum, so the
+outcome of a round reaches every decision in it. Previously lambda decayed at every tick, including
+the opponent's ticks, which cut the trace off after roughly 20 decisions. `ppo.yml` is now the only
+place to set `gamma`; a different `gamma` in the run config raises an error. (Before, `ppo.yml`'s
+gamma was silently ignored.)
+
+## `reuse` replaces `ppo.yml` `epochs`
+
+The run config's `"reuse"` is the number of PPO passes over each collected rollout. `ppo.yml` no
+longer has `epochs`. Deployment updates still use `deployment_epochs`.
+
+## `optimization step length`: chunked collection
+
+`"rollout steps"` must be a multiple of `"optimization step length"`, and that length must be a
+multiple of `ppo.yml` `sequence_length`.
+
+1. The rollout is collected in chunks of `optimization step length` decisions. Each chunk moves to
+   host (CPU) memory before the next starts, so the device only holds one chunk.
+2. GAE runs over the full rollout. Only the small reward/value/done arrays go to the device.
+   Advantages are normalised over the whole rollout.
+3. Each PPO pass (see `reuse`) visits the time chunks in a fresh random order, sending one chunk at a
+   time to the device. Minibatches are shuffled within a chunk.
+4. Deployment data is compacted on the host to completed games before it reaches the device.
+
+Chunking changes memory use and minibatch composition only. The game, rollout and targets are the
+same.
+
+## Population search (`training/population.py`)
+
+The old selection scored members against the epoch-0 agents and needed a `panel.json` that nothing
+wrote, so it could not complete a generation. It now works as follows.
+
+* Each trial writes its final agents to `agents.msgpack`.
+* After each generation, `python -m source.project.training.population_eval <spec>` plays:
+  * every member's BLUE against every other member's RED;
+  * every member against anchors: the epoch-0 agents, the winners of the last `league size`
+    generations, and a scripted **drive-north BLUE** (`methods/ppo_baseline/scripted.py`). The
+    scripted BLUE only finishes turns and moves every ship north at top speed; it tests whether RED
+    can intercept.
+* Every match uses the same evaluation key (paired comparison).
+* Score = `min(mean BLUE win rate, mean RED win rate)`, so a setting cannot win by letting one side
+  collapse.
+* Settings live in `methods/ppo_baseline/configs/population.yml` (`evaluation games`, `league size`).
+  Results are in `runs/pbt/population_*/generation_*/crossplay.json` and `population.jsonl`.

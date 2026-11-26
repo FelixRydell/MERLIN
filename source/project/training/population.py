@@ -30,26 +30,19 @@ def _set_parameter(config_dir: Path, filename: str, key: str, value: float) -> N
 
 ##
 
-def evaluate_population_history(trainer, test_references, epoch: int, settings: dict) -> None:
-    """Evaluate one candidate against the same frozen winners as its peers."""
-    from flax import serialization
-    from source.project.methods.ppo_baseline.evaluation import snapshot_agents
-
-    current = snapshot_agents(trainer)
-    trial = Path(settings["trial"])
-    scores = []
-    for ref in settings["winners"]:
-        frozen = serialization.from_bytes(current, Path(ref["snapshot"]).read_bytes())
-        result = test_references(
-            epoch=epoch, initial_agents=frozen, prior_agents=frozen,
-            run_prior=True, prior_epoch=ref["epoch"],
-        )["prior"]
-        rates = {team: float(result[team]["win_rate"]) for team in ("BLUE", "RED")}
-        scores.append({**ref, "win_rates": rates})
-    (trial / "panel.json").write_text(json.dumps(scores, allow_nan=False))
-    if settings["save snapshot"]:
-        (trial / "agents.msgpack").write_bytes(serialization.to_bytes(current))
-
+def _run_logged(command: list[str], *, cwd: Path, pythonpath: Path, log_path: Path) -> None:
+    with log_path.open("w", encoding="utf-8", buffering=1) as log:
+        with subprocess.Popen(
+            command, cwd=cwd,
+            env={**os.environ, "PYTHONPATH": str(pythonpath), "PYTHONUNBUFFERED": "1"},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+        ) as process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                log.write(line)
+                print(line, end="", flush=True)
+            if process.wait() != 0:
+                raise RuntimeError(f"Subprocess failed. See {log_path}")
 
 ##
 
@@ -60,8 +53,20 @@ def train_population(
     generations: int = 4,
     epochs_per_generation: int = 50,
     search_seed: int = 123,
+    evaluation_games: int = 128,
+    league_size: int = 3,
 ) -> Path:
-    """Run sequential PPO trials. The population budget overrides run_config['epochs']."""
+    """Run sequential PPO trials. The population budget overrides run_config['epochs'].
+
+    Selection after each generation uses CROSS-PLAY plus fixed anchors, run by
+    population_eval.py in a separate process:
+      * every member's BLUE vs every other member's RED (and vice versa);
+      * anchors: the epoch-0 agents, a scripted drive-north BLUE, and the
+        winners of the last `league_size` generations;
+      * one shared evaluation key for every match (paired comparison);
+      * score = min(mean BLUE win rate, mean RED win rate), so a setting
+        cannot win by letting one side collapse.
+    """
     if members < 2 or generations < 1 or epochs_per_generation < 1:
         raise ValueError("Use at least two members and positive generation and epoch counts.")
     if any(run_config.get(key, "ppo_baseline") != "ppo_baseline" for key in ("BLUE method", "RED method")):
@@ -73,13 +78,13 @@ def train_population(
     source = root / "source"
     configs = source / "project/methods/ppo_baseline/configs"
     with (configs / "population.yml").open(encoding="utf-8") as file:
-        population_config = yaml.safe_load(file)
-    if not isinstance(population_config, dict) or "decay" not in population_config:
-        raise ValueError("population.yml must define decay.")
-    decay = population_config["decay"]
-    if isinstance(decay, bool) or not isinstance(decay, (int, float)) or not 0 < decay <= 1:
-        raise ValueError("population.yml decay must be a number in (0, 1].")
-    reference_decay = float(decay)
+        population_config = yaml.safe_load(file) or {}
+    if not isinstance(population_config, dict):
+        raise ValueError("population.yml must contain a mapping.")
+    evaluation_games = int(population_config.get("evaluation games", evaluation_games))
+    league_size = int(population_config.get("league size", league_size))
+    if evaluation_games < 1 or league_size < 0:
+        raise ValueError("population.yml: evaluation games >= 1 and league size >= 0 required.")
     parameters = {
         "learning_rate": "opt_action.yml",
         "entropy_coefficient": "ppo.yml",
@@ -128,11 +133,10 @@ def train_population(
                 **run_config,
                 "checkpoint": checkpoints[member],
                 "epochs": epoch,
-                "pbt panel": {"trial": str(trial), "winners": list(winners),
-                              "save snapshot": generation < generations},
+                "pbt snapshot": str(trial / "agents.msgpack"),
                 "checkpoint dictionary": {"interval": epoch},
                 "test dictionary": {
-                    "against initial": {"interval": epoch},
+                    "against initial": {"interval": 0},
                     "against prior": {"interval": 0},
                     "best response": {"interval": 0},
                 },
@@ -145,56 +149,45 @@ def train_population(
                 "train(yaml.safe_load(Path('trial.yml').read_text()))\n"
             )
             print(f"Generation {generation} member {member} epoch {epoch}: {settings[member]}", flush=True)
-            log_path = trial / "train.log"
-            with log_path.open("w", encoding="utf-8", buffering=1) as log:
-                with subprocess.Popen(
-                    [sys.executable, "-c", worker],
-                    cwd=trial,
-                    env={**os.environ, "PYTHONPATH": str(trial), "PYTHONUNBUFFERED": "1"},
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    encoding="utf-8",
-                    errors="replace",
-                ) as process:
-                    assert process.stdout is not None
-                    for line in process.stdout:
-                        log.write(line)
-                        print(line, end="", flush=True)
-                    if process.wait() != 0:
-                        raise RuntimeError(f"Member failed. See {log_path}")
+            _run_logged([sys.executable, "-c", worker], cwd=trial, pythonpath=trial, log_path=trial / "train.log")
             saved = list((trial / "runs").rglob(f"epoch_{epoch}/checkpoint"))
             if len(saved) != 1:
                 raise RuntimeError(f"Expected one epoch {epoch} checkpoint under {trial}")
-            logs = saved[0].parents[1] / "metrics.jsonl"
-            with logs.open() as file:
-                record = next(row for line in file if (row := json.loads(line))["epoch"] == epoch)
-            rates = {team: float(record[f"evaluation/initial/{team}/win_rate"]) for team in ("BLUE", "RED")}
-            if any(not 0 <= rate <= 1 for rate in rates.values()):
-                raise ValueError(f"Incomplete reference evaluation in {logs}")
-            panel_file = trial / "panel.json"
-            if not panel_file.is_file():
-                raise RuntimeError("Missing PBT evaluation hook in source/project/training/train.py")
-            references = [{"epoch": 0, "win_rates": rates}, *json.loads(panel_file.read_text())]
-            weights = [reference_decay ** age for age in reversed(range(len(references)))]
-            total_weight = sum(weights)
-            for ref, weight in zip(references, weights):
-                ref["weight"] = weight / total_weight
-            rates = {
-                team: sum(ref["weight"] * ref["win_rates"][team] for ref in references)
-                for team in ("BLUE", "RED")
-            }
-            result = dict(generation=generation, member=member, epoch=epoch,
-                          parent_checkpoint=checkpoints[member], checkpoint=str(saved[0]),
-                          parameters=settings[member].copy(), win_rates=rates, references=references,
-                          score=sum(rates.values()) / 2)
-            results.append(result)
-            print(f"Generation {generation} | member {member} | score={result['score']:.4f}", flush=True)
+            results.append(dict(
+                generation=generation, member=member, epoch=epoch,
+                parent_checkpoint=checkpoints[member], checkpoint=str(saved[0]),
+                snapshot=str(trial / "agents.msgpack"), parameters=settings[member].copy(),
+            ))
+
+        ## Cross-play and anchor evaluation for the whole generation.
+        generation_dir = output / f"generation_{generation:03}"
+        spec = {
+            "run_config": {**run_config, "checkpoint": "fresh"},
+            "members": [{"name": f"member_{row['member']:02}", "snapshot": row["snapshot"]} for row in results],
+            "anchors": [{"name": f"winner_g{w['generation']:03}", "snapshot": w["snapshot"]}
+                        for w in winners[-league_size:]] if league_size else [],
+            "games": evaluation_games,
+            "seed": search_seed,
+            "output": str(generation_dir / "crossplay.json"),
+        }
+        (generation_dir / "crossplay_spec.json").write_text(json.dumps(spec, indent=2))
+        print(f"Generation {generation}: cross-play evaluation", flush=True)
+        _run_logged(
+            [sys.executable, "-m", "source.project.training.population_eval", str(generation_dir / "crossplay_spec.json")],
+            cwd=root, pythonpath=root, log_path=generation_dir / "crossplay.log",
+        )
+        crossplay = json.loads((generation_dir / "crossplay.json").read_text())
+        for row in results:
+            score = crossplay["scores"][f"member_{row['member']:02}"]
+            row["win_rates"] = {"BLUE": score["BLUE"], "RED": score["RED"]}
+            row["score"] = score["score"]
             with history.open("a") as file:
-                file.write(json.dumps(result, allow_nan=False) + "\n")
+                file.write(json.dumps(row, allow_nan=False) + "\n")
 
         # Shuffle ties reproducibly before ranking.
         rng.shuffle(results)
-        results.sort(key=lambda row: row["score"], reverse=True)
+        # min(BLUE, RED) first; the mean breaks ties (e.g. while every BLUE still loses).
+        results.sort(key=lambda row: (row["score"], sum(row["win_rates"].values())), reverse=True)
         best = results[0]
         (output / "best.json").write_text(json.dumps(best, indent=2) + "\n")
         print(f"Generation {generation}: best member {best['member']}, score {best['score']:.3f}", flush=True)
@@ -208,9 +201,8 @@ def train_population(
             )
         if generation == generations:
             break
-        winner_dir = output / f"generation_{generation:03}" / f"member_{best['member']:02}"
-        winners.append({"epoch": epoch, "member": best["member"],
-                        "snapshot": str(winner_dir / "agents.msgpack")})
+        winners.append({"generation": generation, "epoch": epoch, "member": best["member"],
+                        "snapshot": best["snapshot"]})
         for row in results:
             checkpoints[row["member"]] = row["checkpoint"]
         count = max(1, members // 4)

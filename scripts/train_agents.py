@@ -100,8 +100,8 @@ def main() -> None:
         train_population(
             run_config,
             members=4,
-            generations=8,
-            epochs_per_generation=20,
+            generations=10,
+            epochs_per_generation=50,
             search_seed=123,
         )
     else:

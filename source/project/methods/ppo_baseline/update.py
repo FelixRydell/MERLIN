@@ -174,23 +174,17 @@ def _prepare_deployment_games(
     record: Trajectory,
     minibatch_games: int,
 ) -> tuple[Trajectory | None, int]:
-    """Compact completed games on the host; retain all placements of each game."""
-    valid = np.asarray(jax.device_get(record["valid"]), dtype=bool)
-    completed = np.flatnonzero(valid.reshape(-1))
-    count = int(completed.size)
+    """Pad host-compacted games (game, placement, ...) to whole minibatches."""
+    count = int(record["games"])
     if count == 0:
         return None, 0
     extra = (-count) % minibatch_games
-    indices = jnp.asarray(np.concatenate((completed, np.repeat(completed[0], extra))), dtype=jnp.int32)
+    indices = np.concatenate((np.arange(count), np.zeros(extra, dtype=np.int64)))
 
     ##
 
-    def gather(value: jax.Array) -> jax.Array:
-        # (rollout time, placement time, batch, ...) -> (game, placement, ...).
-        order = (0, 2, 1) + tuple(range(3, value.ndim))
-        value = jnp.transpose(value, order)
-        value = value.reshape((valid.size, value.shape[2]) + value.shape[3:])
-        return value[indices]
+    def gather(value: Any) -> jax.Array:
+        return jnp.asarray(np.asarray(value)[indices])
 
     ##
 
@@ -237,6 +231,35 @@ def _finish_update_stats(stats: Mapping[str, jax.Array]) -> dict[str, jax.Array]
         "finite": stats["finite"],
         "kl_stopped": stats["kl_stopped"],
     }
+##
+
+def _merge_update_stats(total: Mapping[str, jax.Array], stats: Mapping[str, jax.Array]) -> dict[str, jax.Array]:
+    """Combine raw (unfinished) statistics from separate update calls."""
+    return {
+        name: (
+            total[name] & value if name == "finite"
+            else total[name] | value if name == "kl_stopped"
+            else total[name] + value
+        )
+        for name, value in stats.items()
+    }
+##
+
+_ACTION_FIELDS = (
+    "history", "actions", "masks", "log_prob", "value",
+    "valid", "value_valid", "episode_start", "advantage", "target",
+)
+
+def _action_subset(record: Trajectory, start: int | None = None, stop: int | None = None) -> Trajectory:
+    """Select PPO fields (optionally a time slice) and move them to the device."""
+    observation_key = "observation_state" if "observation_state" in record else "observation"
+    names = (*_ACTION_FIELDS, observation_key)
+    if "raw_advantage" in record:
+        names += ("raw_advantage",)
+    return jax.tree.map(
+        lambda value: jnp.asarray(np.asarray(value)[start:stop]),
+        {name: record[name] for name in names},
+    )
 ##
 
 def _tree_all_finite(tree: Any) -> jax.Array:
@@ -345,6 +368,7 @@ def _make_ppo_updater(
         dataset: Trajectory,
         rng: jax.Array,
     ) -> tuple[TrainState, jax.Array, dict[str, jax.Array]]:
+        """Return the updated state, RNG and RAW statistic sums (see _finish_update_stats)."""
         count = dataset["valid"].shape[0]
         if count % minibatch_size:
             raise ValueError("Prepared data must be padded to a whole number of minibatches.")
@@ -386,14 +410,7 @@ def _make_ppo_updater(
                 has_data & ~total_stats["kl_stopped"],
                 take_step, lambda current_state: (current_state, _empty_update_stats()), current,
             )
-            total_stats = {
-                name: (
-                    total_stats[name] & value if name == "finite"
-                    else total_stats[name] | value if name == "kl_stopped"
-                    else total_stats[name] + value
-                )
-                for name, value in stats.items()
-            }
+            total_stats = _merge_update_stats(total_stats, stats)
             return (updated, total_stats), None
 
         ##
@@ -415,7 +432,7 @@ def _make_ppo_updater(
         (updated, key, stats), _ = jax.lax.scan(
             epoch_step, (state, rng, _empty_update_stats()), None, length=epochs,
         )
-        return updated, key, _finish_update_stats(stats)
+        return updated, key, stats
 
     ##
 
@@ -480,6 +497,7 @@ def make_update_agents(
     target_kl: float | None = None,
     observation_reconstructors: Mapping[str, Callable[..., Any]] | None = None,
     action_keep_fractions: Mapping[str, float] | None = None,
+    time_chunk: int | None = None,
 ) -> Callable[[TrainStates, Trajectory, jax.Array], tuple[TrainStates, dict[str, Any], jax.Array]]:
     """Create pure training-state updates; return updated states, metrics, RNG.
 
@@ -491,7 +509,18 @@ def make_update_agents(
     divergence exceeds the threshold; the default preserves normal training.
     Probability diagnostics compare recorded histories and recurrent replay
     separately. Small errors are reported as metrics, not assumed harmless.
+
+    time_chunk (run config "optimization step length") streams the host-side
+    rollout to the device in time slices of that many decisions. Each PPO epoch
+    visits every slice once in a fresh random order; minibatches are shuffled
+    within a slice. Advantages are normalized over the WHOLE rollout before
+    slicing, so chunking changes memory use and minibatch composition only.
     """
+    if time_chunk is not None:
+        if type(time_chunk) is not int or time_chunk < 1:
+            raise ValueError("time_chunk must be a positive integer or None.")
+        if time_chunk % settings["sequence_length"]:
+            raise ValueError("optimization step length must be a multiple of ppo sequence_length.")
     if not teams or len(set(teams)) != len(teams) or any(team not in ("BLUE", "RED") for team in teams):
         raise ValueError("teams must contain BLUE and/or RED, without duplicates.")
     if target_kl is not None:
@@ -512,6 +541,14 @@ def make_update_agents(
         )
         for team in teams
     }
+    # One-pass updater applied to each time slice when streaming chunks.
+    update_action_slice = {
+        team: _make_ppo_updater(
+            {**settings, "epochs": 1}, recurrent=True, target_kl=target_kl,
+            reconstruct_observation=reconstructors.get(team),
+        )
+        for team in teams
+    } if time_chunk is not None else {}
     update_deploy_B = _make_ppo_updater(
         settings, recurrent=False, evaluate_deployment=infer_evaluate_dep_B,
     )
@@ -534,47 +571,89 @@ def make_update_agents(
         for team in teams:
             record = batch["action"][team]
             fraction = keep_fractions.get(team, 1.0)
-            if fraction < 1.0:
+            horizon = int(np.shape(record["value"])[0])
+            stream = (
+                time_chunk is not None and fraction == 1.0
+                and not verify_action_probabilities and horizon > time_chunk
+            )
+            if stream:
+                if horizon % time_chunk:
+                    raise ValueError("rollout steps must be a multiple of optimization step length.")
+                raw = _empty_update_stats()
+                actor_samples = value_samples = 0
+                for epoch in range(settings["epochs"]):
+                    key, order_key = jax.random.split(key)
+                    order = np.asarray(jax.device_get(
+                        jax.random.permutation(order_key, horizon // time_chunk)
+                    ))
+                    for chunk in order:
+                        start = int(chunk) * time_chunk
+                        dataset = _prepare_action_sequences(
+                            _action_subset(record, start, start + time_chunk),
+                            settings["sequence_length"], settings["minibatch_sequences"],
+                        )
+                        if epoch == 0:
+                            actor_samples += int(jnp.sum(dataset["valid"]))
+                            value_samples += int(jnp.sum(dataset["value_valid"]))
+                        state = action_states[team]
+                        state, key, stats = update_action_slice[team](state, dataset, key)
+                        action_states[team] = state
+                        raw = _merge_update_stats(raw, stats)
+                        del dataset
+                        if bool(jax.device_get(raw["kl_stopped"])):
+                            break
+                    if bool(jax.device_get(raw["kl_stopped"])):
+                        break
+                stats = {
+                    **_finish_update_stats(raw),
+                    "actor_samples": jnp.asarray(actor_samples, dtype=jnp.int32),
+                    "value_samples": jnp.asarray(value_samples, dtype=jnp.int32),
+                }
+                metrics["action"][team] = stats
+                finite &= stats["finite"]
+            elif fraction < 1.0:
                 dataset = _prepare_filtered_actions(
-                    record, fraction, settings["minibatch_sequences"],
+                    _action_subset(record), fraction, settings["minibatch_sequences"],
                     keep_history=verify_action_probabilities,
                 )
             else:
                 dataset = _prepare_action_sequences(
-                    record, settings["sequence_length"], settings["minibatch_sequences"],
+                    _action_subset(record), settings["sequence_length"], settings["minibatch_sequences"],
                     keep_history=verify_action_probabilities,
                 )
-            ## Check the old policy before applying any gradient.
-            probability_stats = {}
-            if verify_action_probabilities:
-                maxima = np.zeros(3, dtype=np.float64)
-                size = settings["minibatch_sequences"]
-                for start in range(0, dataset["valid"].shape[0], size):
-                    minibatch = jax.tree.map(lambda value: value[start:start + size], dataset)
-                    errors = jax.device_get(_action_probability_diagnostics(
-                        action_states[team], minibatch, reconstructors.get(team),
-                    ))
-                    maxima = np.maximum(maxima, np.asarray(errors, dtype=np.float64))
-                if not np.isfinite(maxima).all() or np.max(maxima[:2]) > 1e-2:
-                    raise RuntimeError(
-                        f"{team}: pre-update log-probability mismatch: "
-                        f"recorded history={maxima[0]:.6g}, replayed history={maxima[1]:.6g}, "
-                        f"history difference={maxima[2]:.6g}. No update was applied."
-                    )
-                probability_stats = {
-                    "pre_update_direct_error": jnp.asarray(maxima[0], dtype=jnp.float32),
-                    "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
-                    "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
+            if not stream:
+                ## Check the old policy before applying any gradient.
+                probability_stats = {}
+                if verify_action_probabilities:
+                    maxima = np.zeros(3, dtype=np.float64)
+                    size = settings["minibatch_sequences"]
+                    for start in range(0, dataset["valid"].shape[0], size):
+                        minibatch = jax.tree.map(lambda value: value[start:start + size], dataset)
+                        errors = jax.device_get(_action_probability_diagnostics(
+                            action_states[team], minibatch, reconstructors.get(team),
+                        ))
+                        maxima = np.maximum(maxima, np.asarray(errors, dtype=np.float64))
+                    if not np.isfinite(maxima).all() or np.max(maxima[:2]) > 1e-2:
+                        raise RuntimeError(
+                            f"{team}: pre-update log-probability mismatch: "
+                            f"recorded history={maxima[0]:.6g}, replayed history={maxima[1]:.6g}, "
+                            f"history difference={maxima[2]:.6g}. No update was applied."
+                        )
+                    probability_stats = {
+                        "pre_update_direct_error": jnp.asarray(maxima[0], dtype=jnp.float32),
+                        "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
+                        "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
+                    }
+                state, key, raw = update_action[team](train_states["action"][team], dataset, key)
+                stats = {
+                    **_finish_update_stats(raw), **probability_stats,
+                    "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
+                    "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
                 }
-            state, key, stats = update_action[team](train_states["action"][team], dataset, key)
-            stats = {
-                **stats, **probability_stats,
-                "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
-                "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
-            }
-            action_states[team] = state
-            metrics["action"][team] = stats
-            finite &= stats["finite"]
+                del dataset
+                action_states[team] = state
+                metrics["action"][team] = stats
+                finite &= stats["finite"]
             ## Deployment update
             if update_deployment:
                 dataset, game_count = _prepare_deployment_games(
@@ -596,6 +675,7 @@ def make_update_agents(
                         dataset,
                         key,
                     )
+                    stats = _finish_update_stats(stats)
 
                 deployment_states[team] = state
                 metrics["deploy"][team] = {

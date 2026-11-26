@@ -212,6 +212,10 @@ def train(run_config: dict):
             # Update reference ONLY after evaluation and successful save.
             prior_agents = snapshot_agents(trainer)
             prior_epoch = epoch
+    ## Population search: hand the final agents to the cross-play evaluator.
+    if agents_config.get("pbt snapshot"):
+        from flax import serialization
+        Path(agents_config["pbt snapshot"]).write_bytes(serialization.to_bytes(snapshot_agents(trainer)))
     return {"deploy": trainer.train_states_deploy, "action": trainer.train_states_action}
 
 ############################################################################################################################

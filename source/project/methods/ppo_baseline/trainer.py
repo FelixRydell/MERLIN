@@ -16,6 +16,7 @@ from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import yaml
 from flax.training.train_state import TrainState
 from jax.experimental import checkify
@@ -55,6 +56,46 @@ SampleEvaDeployment = Callable[
     [TrainState, jax.Array, int], tuple[Deployment_Evader, Trajectory, jax.Array]
 ]
 
+
+############################################################################################################################
+## Chunked collection helpers
+############################################################################################################################
+
+def _concatenate_chunks(parts: list[Trajectory]) -> Trajectory:
+    """Join host chunks along rollout time; bootstrap values come from the last chunk."""
+    if len(parts) == 1:
+        return parts[0]
+    timed = [{name: part[name] for name in ("action", "deployment", "heuristic_components")} for part in parts]
+    joined = jax.tree.map(lambda *values: np.concatenate(values, axis=0), *timed)
+    return {**joined, "bootstrap_value": parts[-1]["bootstrap_value"]}
+
+##
+
+def _merge_rollout_metrics(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-chunk rollout metrics as if one rollout had been collected.
+
+    Episode means are weighted by completed episodes; per-decision means by
+    chunk (all chunks have equal length); counts are summed.
+    """
+    if len(parts) == 1:
+        return parts[0]
+    episodes = np.asarray([float(part["episodes_completed"]) for part in parts])
+    merged: dict[str, Any] = {}
+    for name in parts[0]:
+        values = [part[name] for part in parts]
+        if name == "heuristic_weight":
+            merged[name] = values[0]
+        elif name.startswith("mean_episode"):
+            total = float(episodes.sum())
+            merged[name] = (
+                np.float32(sum(float(v) * n for v, n in zip(values, episodes)) / total)
+                if total else np.float32(0.0)
+            )
+        elif name.startswith(("mean_", "heuristic_components/")):
+            merged[name] = np.float32(np.mean([float(v) for v in values]))
+        else:
+            merged[name] = jax.tree.map(lambda *v: np.sum(v, axis=0), *values)
+    return merged
 
 ############################################################################################################################
 ## Trainer
@@ -123,14 +164,17 @@ class PPOTrainer:
         batch_size = self.config["batch size"]
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError("batch size must be a positive integer.")
-        self.config.setdefault("gamma", 0.99)
-        gamma = float(self.config["gamma"])
-        if not 0.0 <= gamma <= 1.0:
-            raise ValueError("gamma must be between zero and one.")
         ataraxos_teams = tuple(
             team for team in ("BLUE", "RED") if self.config.get(f"{team} method") == "ataraxos"
         )
+        # ppo.yml owns gamma; the same value drives rollout returns and GAE.
         self._setup_optimization(ataraxos_teams)
+        gamma = float(self.config["gamma"])
+        rollout_steps = self.config["rollout steps"]
+        chunk = self.config.get("optimization step length", rollout_steps)
+        if type(chunk) is not int or chunk < 1 or rollout_steps % chunk:
+            raise ValueError("optimization step length must be a positive divisor of rollout steps.")
+        self._chunk_steps = chunk
         sea, deployment_B, rng_infer = self.infer_sample_dep_B(
             self.train_states_deploy["BLUE"], rng_infer, batch_size,
         )
@@ -218,6 +262,9 @@ class PPOTrainer:
             num_steps = self.config["rollout steps"]
         if type(num_steps) is not int or num_steps < 1:
             raise ValueError("num_steps must be a positive integer.")
+        chunk = min(self._chunk_steps, num_steps)
+        if num_steps % chunk:
+            raise ValueError("num_steps must be a multiple of optimization step length.")
         if rng_infer is not None:
             rollout_state = {**rollout_state, "rng_infer": rng_infer}
         epoch = jnp.asarray(rollout_state["training_epochs_completed"], dtype=jnp.int32) + 1
@@ -231,16 +278,25 @@ class PPOTrainer:
             schedule["initial weight"]
             + progress * (schedule["final weight"] - schedule["initial weight"])
         )
-        error, result = self._collect(
-            train_states["action"], train_states["deploy"], rollout_state,
-            num_steps=num_steps,
-            heuristic_weight=jnp.asarray(heuristic_weight, dtype=jnp.float32),
-        )
-        error.throw()
-        next_state, trajectories, metrics = cast(
-            tuple[RolloutState, Trajectory, dict[str, jax.Array]], result,
-        )
-        next_state = {**next_state, "training_epochs_completed": epoch}
+        ## Collect in chunks; each chunk moves to host memory before the next starts.
+        weight = jnp.asarray(heuristic_weight, dtype=jnp.float32)
+        state = rollout_state
+        parts, part_metrics = [], []
+        for _ in range(num_steps // chunk):
+            error, result = self._collect(
+                train_states["action"], train_states["deploy"], state,
+                num_steps=chunk, heuristic_weight=weight,
+            )
+            error.throw()
+            state, part, metrics = cast(
+                tuple[RolloutState, Trajectory, dict[str, jax.Array]], result,
+            )
+            parts.append(jax.device_get(part))
+            part_metrics.append(jax.device_get(metrics))
+            del part, result
+        trajectories = _concatenate_chunks(parts)
+        metrics = _merge_rollout_metrics(part_metrics)
+        next_state = {**state, "training_epochs_completed": epoch}
         if commit:
             self.train_states_action = train_states["action"]
             self.train_states_deploy = train_states["deploy"]
@@ -290,6 +346,10 @@ class PPOTrainer:
         if not isinstance(overrides, Mapping):
             raise ValueError("config['ppo'] must be a mapping.")
         settings = {**loaded, **overrides}
+        # The run config's "reuse" (passes over each rollout) replaces ppo.yml epochs.
+        if "epochs" in loaded:
+            raise ValueError("ppo.yml epochs was replaced by the run config's 'reuse'.")
+        settings.setdefault("epochs", self.config.get("reuse"))
         required = {
             "gamma", "gae_lambda", "clip_epsilon", "value_clip_epsilon",
             "value_coefficient", "entropy_coefficient", "normalize_advantages",
@@ -303,7 +363,7 @@ class PPOTrainer:
             )
         for name in ("epochs", "sequence_length", "minibatch_sequences", "deployment_epochs", "deployment_minibatch_games"):
             if type(settings[name]) is not int or settings[name] < 1:
-                raise ValueError(f"{name} must be a positive integer.")
+                raise ValueError(f"{'reuse' if name == 'epochs' else name} must be a positive integer.")
         for name in (
             "gamma", "gae_lambda", "clip_epsilon", "value_clip_epsilon",
             "value_coefficient", "entropy_coefficient",
@@ -322,6 +382,9 @@ class PPOTrainer:
             raise ValueError("normalize_advantages must be boolean.")
         self._ppo_settings = dict(settings)
         self.config["ppo"] = dict(self._ppo_settings)
+        if "gamma" in self.config and float(self.config["gamma"]) != settings["gamma"]:
+            raise ValueError("Run config gamma disagrees with ppo.yml gamma; set it in ppo.yml only.")
+        self.config["gamma"] = settings["gamma"]
         self._compute_advantages = make_compute_advantages(
             gamma=float(self.config["gamma"]),
             gae_lambda=float(self._ppo_settings["gae_lambda"]),
@@ -336,6 +399,7 @@ class PPOTrainer:
                 for team in ataraxos_teams
             },
             action_keep_fractions={team: keep_fraction for team in ataraxos_teams},
+            time_chunk=self.config.get("optimization step length"),
         )
 
     ##
