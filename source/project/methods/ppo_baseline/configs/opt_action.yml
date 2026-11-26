@@ -1,5 +1,9 @@
 
-learning_rate: 0.00003 # was 0.00006; 3.2e-5 was the best member of the first population run
+# Per team (a single number applies to both teams). Was 6e-5; about 3e-5 was
+# best in both population runs so far. The population search tunes each team.
+learning_rate:
+  BLUE: 0.00003
+  RED: 0.00003
 max_grad_norm: 0.5
 adam_eps: 0.00001
 weight_decay: 0.0001

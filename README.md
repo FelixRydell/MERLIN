@@ -124,7 +124,9 @@ wrote, so it could not complete a generation. It now works as follows.
 * Score = `min(mean BLUE win rate, mean RED win rate)`, so a setting cannot win by letting one side
   collapse.
 * Settings live in `methods/ppo_baseline/configs/population.yml` (`evaluation games`, `league size`).
-  Results are in `runs/pbt/population_*/generation_*/crossplay.json` and `population.jsonl`.
+  Results are in `runs/pbt/yYY_wWW/NN_Weekday/NNN/`, the same layout as single PPO runs
+  (`runs/ppo_baseline/...`): `generation_*/crossplay.json`, `population.jsonl`, `best.json` and
+  `pbt_values.tex`. Runs before 2026-11-26 used `runs/pbt/population_*`.
 
 ## Calmer action updates (after the first population run)
 
@@ -138,11 +140,14 @@ far: KL 0.1–0.18 and clip fraction 0.5–0.65, both rising over training. The 
 * `ppo.yml` `target_kl: 0.03`. An action update stops its remaining minibatches once one minibatch's
   estimated KL to the rollout policy exceeds this. `null` disables it. Deployment updates are not
   KL-stopped. `update/action/*/kl_stopped` and `optimizer_steps` show how often it triggers.
-* `opt_action.yml` `learning_rate`: 6e-5 → 3e-5.
+* `opt_action.yml` `learning_rate`: 6e-5 → 3e-5, now per team (`{BLUE: 3e-5, RED: 3e-5}`; a single
+  number still applies to both teams). It sets each team's action-policy optimizer, for both the
+  PPO baseline and ataraxos; the deployment optimizers keep `opt_deploy.yml`.
 * `ppo.yml` `entropy_coefficient` is now per team (`{BLUE: 0.01, RED: 0.02}`). A single number still
   applies to both teams. Each team's coefficient covers its action and deployment policies. RED's
-  action entropy collapsed (3.8 → 2.2) while BLUE's did not. The population search tunes
-  `entropy_coefficient.BLUE` and `entropy_coefficient.RED` separately, alongside `learning_rate`.
+  action entropy collapsed (3.8 → 2.2) while BLUE's did not.
+* The population search tunes four settings: `learning_rate.BLUE`, `learning_rate.RED`,
+  `entropy_coefficient.BLUE` and `entropy_coefficient.RED`.
 
 ## Parallel population members
 
@@ -159,3 +164,38 @@ at about 8 GiB of CPU RAM (batch size 64, rollout steps 256). With WSL's default
 In parallel mode, member output goes only to `generation_*/member_*/train.log`; the main log gets
 a start and a finish line per member. The memory line in each `train.log` covers that member's
 process only.
+
+## Values for the paper (`pbt_values.tex`)
+
+After every generation, the population search rewrites `runs/pbt/<run>/pbt_values.tex`. It holds one
+`\csname` macro per value:
+
+```tex
+\expandafter\gdef\csname val@pbt.learning_rate.BLUE\endcsname{3.15e-5}
+```
+
+Use it in the paper with
+
+```tex
+\input{pbt_values.tex}
+\newcommand{\val}[1]{\ifcsname val@#1\endcsname\csname val@#1\endcsname
+  \else\textbf{??\detokenize{#1}}\fi}
+...
+$\eta_{\mathrm{BLUE}} = \num{\val{pbt.learning_rate.BLUE}}$, batch size \val{run.batch_size}
+```
+
+A missing key prints a bold `??key` instead of breaking the build. Numbers are plain, with 3
+significant digits for floats, so `siunitx` `\num` controls the formatting.
+
+| Keys | Meaning |
+|---|---|
+| `pbt.<setting>` (`learning_rate.BLUE`, `entropy_coefficient.RED`, ...) | the current best member's tuned settings |
+| `pbt.score`, `pbt.win_rate.BLUE`, `pbt.win_rate.RED` | its cross-play score; win rates in % |
+| `pbt.generation`, `pbt.epoch`, `pbt.member` | when and in which slot it was best |
+| `pbt.gNNN.<setting>`, `pbt.gNNN.member`, `pbt.gNNN.score`, ... | the winner's ancestry: the settings its checkpoint chain trained with at generation NNN (a PBT schedule) |
+| `pbt.base.<setting>` | the starting value of each tuned setting |
+| `pbt.members`, `pbt.generations`, `pbt.epochs_per_generation`, ... | the search setup |
+| `ppo.*`, `opt_action.*`, `opt_deploy.*`, `params_action.*`, `params_deploy.*` | fixed settings from the method configs, read once when the run starts |
+| `run.*` | the run config (`run.batch_size`, `run.rollout_steps`, `run.evaluation.games`, ...); spaces become `_` |
+
+`best.json` also holds the winner's ancestry (`lineage`).

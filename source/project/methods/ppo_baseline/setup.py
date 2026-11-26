@@ -31,6 +31,19 @@ from source.project.methods.ppo_baseline.reward_heuristics import make_get_rewar
 ## Initialize
 #
 
+def team_optimizer_config(config: dict[str, Any], team: str) -> dict[str, Any]:
+    """Resolve a per-team learning_rate: a number, or a {BLUE: .., RED: ..} mapping."""
+    rate = config["learning_rate"]
+    if isinstance(rate, dict):
+        if set(rate) != {"BLUE", "RED"}:
+            raise ValueError("learning_rate must be a number or a BLUE/RED mapping.")
+        rate = rate[team]
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not rate > 0:
+        raise ValueError(f"learning_rate for {team} must be a positive number.")
+    return {**config, "learning_rate": float(rate)}
+
+##
+
 def create_environment(*, config_dir: Path | None = None) -> Merlin_Env:
     """Construct the environment and initialize its static rule data."""
 
@@ -68,9 +81,9 @@ def setup_agents(
     with (config_dir / "params_deploy.yml").open("r") as file:
         config_deploy_R = yaml.safe_load(file)
     with (config_dir / "opt_action.yml").open("r") as file:
-        config_opt_action_B = yaml.safe_load(file)
+        config_opt_action_B = team_optimizer_config(yaml.safe_load(file), "BLUE")
     with (config_dir / "opt_action.yml").open("r") as file:
-        config_opt_action_R = yaml.safe_load(file)
+        config_opt_action_R = team_optimizer_config(yaml.safe_load(file), "RED")
     with (config_dir / "params_action.yml").open("r") as file:
         config_action_B = yaml.safe_load(file)
     with (config_dir / "params_action.yml").open("r") as file:

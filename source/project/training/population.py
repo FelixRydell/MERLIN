@@ -10,13 +10,43 @@ import random
 import shutil
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from source.project.training.checkpoints import create_run_folder
+from source.project.training.paper_values import flatten, tex_key, write_values_tex
+
+
+##
+
+def _write_paper_values(
+    path: Path, output: Path, best: dict[str, Any], lineage: list[dict[str, Any]], fixed: dict[str, Any],
+) -> None:
+    """pbt.* = the current best member and its ancestry; the rest are the run's fixed settings.
+
+    Win rates are percentages. pbt.gNNN.* is the winner's checkpoint chain at
+    generation NNN: the member slot it trained in and that slot's settings.
+    """
+    values = dict(fixed)
+    values.update({tex_key("pbt", key): value for key, value in best["parameters"].items()})
+    values.update({
+        "pbt.score": best["score"],
+        "pbt.win_rate.BLUE": 100 * best["win_rates"]["BLUE"],
+        "pbt.win_rate.RED": 100 * best["win_rates"]["RED"],
+        "pbt.generation": best["generation"], "pbt.epoch": best["epoch"], "pbt.member": best["member"],
+    })
+    for record in lineage:
+        prefix = f"pbt.g{record['generation']:03}"
+        values.update({tex_key(prefix, key): value for key, value in record["parameters"].items()})
+        values.update({
+            f"{prefix}.member": record["member"], f"{prefix}.score": record["score"],
+            f"{prefix}.win_rate.BLUE": 100 * record["win_rates"]["BLUE"],
+            f"{prefix}.win_rate.RED": 100 * record["win_rates"]["RED"],
+        })
+    write_values_tex(path, values, header=f"Population run: {output}\nBest after generation {best['generation']}.")
 
 ##
 
@@ -147,7 +177,8 @@ def train_population(
     if isinstance(member_memory, bool) or not isinstance(member_memory, (int, float)) or member_memory < 0:
         raise ValueError("member_memory_gib must be a nonnegative number.")
     parameters = {
-        "learning_rate": "opt_action.yml",
+        "learning_rate.BLUE": "opt_action.yml",
+        "learning_rate.RED": "opt_action.yml",
         "entropy_coefficient.BLUE": "ppo.yml",
         "entropy_coefficient.RED": "ppo.yml",
     }
@@ -167,9 +198,34 @@ def train_population(
         initial_epoch = int(path.parent.name.removeprefix("epoch_"))
         initial = str(path)
 
-    parent = root / "runs" / "pbt"
-    parent.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix="population_", dir=parent))
+    # Same layout as single runs: runs/pbt/yYY_wWW/NN_Weekday/NNN
+    output = create_run_folder("pbt", root=root / "runs")
+    # Fixed settings for the paper values file, read once so later edits to the
+    # configs do not leak into this run's report. Tuned keys are reported under pbt.*.
+    tuned: dict[str, set[str]] = {}
+    for key, filename in parameters.items():
+        tuned.setdefault(filename, set()).add(key.split(".")[0])
+    fixed_values = {
+        **flatten("run", run_config, skip=(
+            "print dictionary", "checkpoint dictionary", "test dictionary", "best response",
+            "checkpoint", "pbt snapshot", "epochs",
+        )),
+        **{
+            key: value
+            for filename in ("ppo.yml", "opt_action.yml", "opt_deploy.yml", "params_action.yml", "params_deploy.yml")
+            if (configs / filename).is_file()
+            for key, value in flatten(
+                filename.removesuffix(".yml"), yaml.safe_load((configs / filename).read_text()) or {},
+                skip=tuple(tuned.get(filename, ())),
+            ).items()
+        },
+        **{tex_key("pbt.base", key): value for key, value in baseline.items()},
+        "pbt.members": members, "pbt.generations": generations,
+        "pbt.epochs_per_generation": epochs_per_generation, "pbt.evaluation_games": evaluation_games,
+        "pbt.league_size": league_size, "pbt.search_seed": search_seed, "pbt.parallel_members": parallel,
+    }
+    # ancestry[m]: one record per generation of the checkpoint chain member m continues from.
+    ancestry: list[list[dict[str, Any]]] = [[] for _ in range(members)]
     rng = random.Random(search_seed)
     settings = [baseline.copy()] + [
         {key: value * 2 ** rng.uniform(-1, 1) for key, value in baseline.items()}
@@ -279,7 +335,15 @@ def train_population(
         # min(BLUE, RED) first; the mean breaks ties (e.g. while every BLUE still loses).
         results.sort(key=lambda row: (row["score"], sum(row["win_rates"].values())), reverse=True)
         best = results[0]
-        (output / "best.json").write_text(json.dumps(best, indent=2) + "\n")
+        lineage = {
+            row["member"]: ancestry[row["member"]] + [{
+                "generation": generation, "member": row["member"], "parameters": row["parameters"],
+                "score": row["score"], "win_rates": row["win_rates"],
+            }]
+            for row in results
+        }
+        (output / "best.json").write_text(json.dumps({**best, "lineage": lineage[best["member"]]}, indent=2) + "\n")
+        _write_paper_values(output / "pbt_values.tex", output, best, lineage[best["member"]], fixed_values)
         print(f"Generation {generation}: best member {best['member']}, score {best['score']:.3f}", flush=True)
         print("Rank  Member   Score   Gap to best   BLUE win   RED win", flush=True)
         for rank, row in enumerate(results, start=1):
@@ -295,11 +359,13 @@ def train_population(
                         "snapshot": best["snapshot"]})
         for row in results:
             checkpoints[row["member"]] = row["checkpoint"]
+        ancestry = [lineage[member] for member in range(members)]
         count = max(1, members // 4)
         for loser in results[-count:]:
             donor = rng.choice(results[:count])
             index = loser["member"]
             checkpoints[index] = donor["checkpoint"]
+            ancestry[index] = list(lineage[donor["member"]])
             settings[index] = {
                 key: min(4 * baseline[key], max(baseline[key] / 4, value * rng.choice((0.8, 1.25))))
                 for key, value in donor["parameters"].items()

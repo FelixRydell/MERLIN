@@ -24,6 +24,7 @@ from source.project.environment.merlin import Merlin_Env
 from source.project.environment.rewards import make_get_reward
 from source.project.methods.ppo_baseline.input.observations import make_get_observations
 from source.project.methods.ppo_baseline.reward_heuristics import make_get_reward_heuristics
+from source.project.methods.ppo_baseline.setup import team_optimizer_config
 
 from .policies.action import create_action_policy
 from .policies.deployment import DeploymentPolicy, create_deployment_policy
@@ -117,7 +118,10 @@ def setup_agents(
 
     config_action, action_transformer = _load_architecture(config_path("params_action.yml"))
     config_deploy, deploy_transformer = _load_architecture(config_path("params_deploy.yml"))
-    opt_action = _make_optimizer(_load_config(config_path("opt_action.yml")))
+    config_opt_action = _load_config(config_path("opt_action.yml"))
+    opt_action = {
+        team: _make_optimizer(team_optimizer_config(config_opt_action, team)) for team in ("BLUE", "RED")
+    }
     opt_deploy = _make_optimizer(_load_config(config_path("opt_deploy.yml")))
 
     ## Match the reward implementation and annealing config used by PPOTrainer.
@@ -186,10 +190,10 @@ def setup_agents(
     variables_action_R = policy_action_R.init(rng_action_R, dummy_obs_R, dummy_history_R)
     train_states_action = {
         "BLUE": TrainState.create(
-            apply_fn=policy_action_B.apply, params=variables_action_B["params"], tx=opt_action,
+            apply_fn=policy_action_B.apply, params=variables_action_B["params"], tx=opt_action["BLUE"],
         ),
         "RED": TrainState.create(
-            apply_fn=policy_action_R.apply, params=variables_action_R["params"], tx=opt_action,
+            apply_fn=policy_action_R.apply, params=variables_action_R["params"], tx=opt_action["RED"],
         ),
     }
 
