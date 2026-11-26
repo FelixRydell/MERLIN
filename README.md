@@ -130,8 +130,8 @@ wrote, so it could not complete a generation. It now works as follows.
 
 ### Resuming a crashed search
 
-`train_population(..., resume="runs/pbt/y26_w48/03_Thursday/000")` continues a search in its own
-folder. Generations with all members in `population.jsonl` are not retrained. Their recorded scores
+`train_population(..., resume="y26_w48/03_Thursday/000")` continues a search in its own folder.
+The path counts from `runs/pbt/`; an absolute path also works. Generations with all members in `population.jsonl` are not retrained. Their recorded scores
 are ranked again with the same `search_seed`, so the same members are replaced, with the same donors
 and the same ×0.8/×1.25 steps, as in the original run. Training then continues with the first
 unfinished generation, and that generation's partial folder is renamed `generation_NNN_failed`.

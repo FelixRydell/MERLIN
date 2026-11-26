@@ -106,7 +106,8 @@ def main() -> None:
             # Members trained at the same time (they share the GPU). Capped at
             # run time by free RAM, about 8-9 GiB per member: see the README.
             parallel_members=4,
-            # Continue a crashed search: its runs/pbt/... folder. Finished
+            # Continue a crashed search: its folder relative to runs/pbt, e.g.
+            # resume="y26_w48/03_Thursday/000" (None = new search). Finished
             # generations are replayed, not retrained; keep every other setting
             # and the method configs as in the original run.
             resume=None,

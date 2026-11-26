@@ -141,7 +141,8 @@ def train_population(
 ) -> Path:
     """Run PPO trials, up to `parallel_members` at a time.
 
-    resume: an existing runs/pbt/... folder. Its finished generations (all
+    resume: an existing run folder, relative to runs/pbt
+    ("y26_w48/03_Thursday/000") or absolute. Its finished generations (all
     members in population.jsonl) are replayed, not retrained: the same ranking
     and the same random replacements restore the state after the last finished
     generation, and training continues with the next one in the same folder. An
@@ -211,7 +212,12 @@ def train_population(
         # Same layout as single runs: runs/pbt/yYY_wWW/NN_Weekday/NNN
         output = create_run_folder("pbt", root=root / "runs")
     else:
-        output = Path(resume).expanduser().resolve()
+        # A relative path counts from runs/pbt ("y26_w48/03_Thursday/000"); a path
+        # from the current folder ("runs/pbt/...") or an absolute one also works.
+        requested = Path(resume).expanduser()
+        output = (requested if requested.is_absolute() else root / "runs/pbt" / requested).resolve()
+        if not output.is_dir() and requested.is_dir():
+            output = requested.resolve()
         if not (output / "population.jsonl").is_file():
             raise ValueError(f"resume: {output} has no population.jsonl (no finished generation).")
     # Fixed settings for the paper values file, read once so later edits to the
