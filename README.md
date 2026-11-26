@@ -171,7 +171,7 @@ After every generation, the population search rewrites `runs/pbt/<run>/pbt_value
 `\csname` macro per value:
 
 ```tex
-\expandafter\gdef\csname val@pbt.learning_rate.BLUE\endcsname{3.15e-5}
+\expandafter\gdef\csname val@pbt.learning_rate.BLUE\endcsname{\ensuremath{2.5235 \times 10^{-5}}}
 ```
 
 Use it in the paper with
@@ -181,11 +181,14 @@ Use it in the paper with
 \newcommand{\val}[1]{\ifcsname val@#1\endcsname\csname val@#1\endcsname
   \else\textbf{??\detokenize{#1}}\fi}
 ...
-$\eta_{\mathrm{BLUE}} = \num{\val{pbt.learning_rate.BLUE}}$, batch size \val{run.batch_size}
+$\eta_{\mathrm{BLUE}} = \val{pbt.learning_rate.BLUE}$, batch size \val{run.batch_size}
 ```
 
-A missing key prints a bold `??key` instead of breaking the build. Numbers are plain, with 3
-significant digits for floats, so `siunitx` `\num` controls the formatting.
+A missing key prints a bold `??key` instead of breaking the build. Floats have 5 significant digits,
+with trailing zeros dropped. Values below 0.001 or from 10,000 up are written as
+`\ensuremath{2.5235 \times 10^{-5}}`, which works both in text and inside `$...$`. Other floats stay
+decimal (`0.99`, `0.0079245`, `67.188`). Integers, `true`/`false` and text are written as they are.
+To change the precision, set `SIGNIFICANT_DIGITS` in `training/paper_values.py`.
 
 | Keys | Meaning |
 |---|---|
