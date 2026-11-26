@@ -109,8 +109,25 @@ def _available_memory_gib() -> float | None:
 
 ##
 
-def _concurrent_members(requested: int, members: int, member_memory_gib: float) -> int:
-    """Cap parallel trials by member count and by the RAM available now."""
+def _gpu_memory_gib() -> float | None:
+    """Total memory of GPU 0 from nvidia-smi (the coordinator never imports JAX); None if unknown."""
+    try:
+        output = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+        return float(output.split()[0]) / 1024
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+##
+
+# Each JAX process also holds a CUDA context and libraries outside its allocator cap.
+_GPU_CONTEXT_GIB = 0.5
+_GPU_USABLE = 0.9
+
+def _concurrent_members(requested: int, members: int, member_memory_gib: float, member_gpu_memory_gib: float) -> int:
+    """Cap parallel trials by member count, by the RAM available now and by GPU memory."""
     count = min(requested, members)
     available = _available_memory_gib()
     if available is not None and member_memory_gib > 0:
@@ -122,7 +139,28 @@ def _concurrent_members(requested: int, members: int, member_memory_gib: float) 
                 flush=True,
             )
             count = fits
+    gpu = _gpu_memory_gib()
+    if count > 1 and gpu is not None and member_gpu_memory_gib > 0:
+        fits = max(1, int(_GPU_USABLE * gpu // (member_gpu_memory_gib + _GPU_CONTEXT_GIB)))
+        if fits < count:
+            print(
+                f"parallel members: {count} requested, but the GPU has {gpu:.1f} GiB "
+                f"({member_gpu_memory_gib:g} GiB cap + {_GPU_CONTEXT_GIB:g} GiB CUDA context per member), "
+                f"so running {fits} at a time.",
+                flush=True,
+            )
+            count = fits
     return count
+
+##
+
+def _parallel_gpu_env(member_gpu_memory_gib: float) -> dict[str, str]:
+    """Grow on demand, but never past a fixed share, so a member that starts late still fits."""
+    env = {"XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
+    gpu = _gpu_memory_gib()
+    if gpu is not None and member_gpu_memory_gib > 0:
+        env["XLA_PYTHON_CLIENT_MEM_FRACTION"] = f"{min(0.95, member_gpu_memory_gib / gpu):.4f}"
+    return env
 
 ##
 
@@ -137,6 +175,7 @@ def train_population(
     league_size: int = 3,
     parallel_members: int = 1,
     member_memory_gib: float = 9.0,
+    member_gpu_memory_gib: float = 3.5,
     resume: str | Path | None = None,
 ) -> Path:
     """Run PPO trials, up to `parallel_members` at a time.
@@ -152,7 +191,10 @@ def train_population(
 
     The population budget overrides run_config['epochs']. Parallel trials share
     the GPU, so each is started with XLA_PYTHON_CLIENT_PREALLOCATE=false, and
-    the concurrency is capped by available RAM (`member_memory_gib` each).
+    the concurrency is capped by available RAM (`member_memory_gib` each)
+    and GPU memory. Each parallel member's JAX allocator is capped at
+    `member_gpu_memory_gib` (XLA_PYTHON_CLIENT_MEM_FRACTION), so members that
+    start later in a generation still find GPU memory.
     Selection after each generation uses CROSS-PLAY plus fixed anchors, run by
     population_eval.py in a separate process:
       * every member's BLUE vs every other member's RED (and vice versa);
@@ -186,6 +228,9 @@ def train_population(
         raise ValueError("parallel_members must be a positive integer.")
     if isinstance(member_memory, bool) or not isinstance(member_memory, (int, float)) or member_memory < 0:
         raise ValueError("member_memory_gib must be a nonnegative number.")
+    if isinstance(member_gpu_memory_gib, bool) or not isinstance(member_gpu_memory_gib, (int, float)) \
+            or not math.isfinite(member_gpu_memory_gib) or member_gpu_memory_gib < 0:
+        raise ValueError("member_gpu_memory_gib must be a nonnegative number (0 = no GPU cap).")
     parameters = {
         "learning_rate.BLUE": "opt_action.yml",
         "learning_rate.RED": "opt_action.yml",
@@ -296,6 +341,7 @@ def train_population(
             if line.strip():
                 row = json.loads(line)
                 recorded.setdefault(int(row["generation"]), []).append(row)
+        found = {generation: len(rows) for generation, rows in sorted(recorded.items())}
         while len(recorded.get(start, [])) == members:
             epoch = initial_epoch + start * epochs_per_generation
             # Rows were written in member order, which is the order ranking started from.
@@ -315,7 +361,9 @@ def train_population(
         if start == 1 or recorded:
             raise ValueError(
                 f"resume: population.jsonl of {output} needs complete generations 1..N "
-                f"({members} rows each) and nothing after them."
+                f"({members} rows each, members={members}) and nothing after them. "
+                f"Rows found per generation: {found}. If every generation has the same "
+                "other count, set members to that count."
             )
         unfinished = output / f"generation_{start:03}"
         if unfinished.exists():
@@ -362,8 +410,8 @@ def train_population(
             trials.append((member, trial))
 
         ## Train the generation's members, up to `concurrent` at a time.
-        concurrent = _concurrent_members(parallel, members, member_memory)
-        extra_env = {"XLA_PYTHON_CLIENT_PREALLOCATE": "false"} if concurrent > 1 else {}
+        concurrent = _concurrent_members(parallel, members, member_memory, member_gpu_memory_gib)
+        extra_env = _parallel_gpu_env(member_gpu_memory_gib) if concurrent > 1 else {}
 
         def run_trial(member: int, trial: Path) -> None:
             print(f"Generation {generation} member {member} epoch {epoch}: {settings[member]}", flush=True)

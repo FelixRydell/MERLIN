@@ -104,7 +104,8 @@ def main() -> None:
             epochs_per_generation=50,
             search_seed=123,
             # Members trained at the same time (they share the GPU). Capped at
-            # run time by free RAM, about 8-9 GiB per member: see the README.
+            # run time by free RAM, about 8-9 GiB per member, and by GPU memory
+            # (member_gpu_memory_gib=3.5 each, so 2 on a 12 GB GPU): see the README.
             parallel_members=4,
             # Continue a crashed search: its folder relative to runs/pbt, e.g.
             # resume="y26_w48/03_Thursday/000" (None = new search). Finished

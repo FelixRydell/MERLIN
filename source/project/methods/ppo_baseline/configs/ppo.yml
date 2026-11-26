@@ -6,11 +6,12 @@ gae_lambda: 0.95
 clip_epsilon: 0.2
 value_clip_epsilon: 0.2   # null disables value clipping
 value_coefficient: 0.5
-# Per team (a single number applies to both teams); used for that team's
-# action AND deployment policies. RED's action entropy collapsed much faster
-# than BLUE's in the first population run, so RED gets more pressure.
+# Per team; used for that team's action AND deployment policies. Keep the
+# BLUE/RED mapping: the population search tunes each key (a single number
+# works for plain training only). BLUE was 0.01, but its entropy kept falling
+# (5.5 -> 4.3) while RED's at 0.02 rose, so both start at 0.02.
 entropy_coefficient:
-  BLUE: 0.01
+  BLUE: 0.02
   RED: 0.02
 normalize_advantages: true
 

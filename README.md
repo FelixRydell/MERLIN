@@ -155,7 +155,8 @@ far: KL 0.1–0.18 and clip fraction 0.5–0.65, both rising over training. The 
 * `opt_action.yml` `learning_rate`: 6e-5 → 3e-5, now per team (`{BLUE: 3e-5, RED: 3e-5}`; a single
   number still applies to both teams). It sets each team's action-policy optimizer, for both the
   PPO baseline and ataraxos; the deployment optimizers keep `opt_deploy.yml`.
-* `ppo.yml` `entropy_coefficient` is now per team (`{BLUE: 0.01, RED: 0.02}`). A single number still
+* `ppo.yml` `entropy_coefficient` is now per team (now `{BLUE: 0.02, RED: 0.02}`; BLUE was 0.01 until
+  its entropy kept falling in the second population run). A single number still
   applies to both teams. Each team's coefficient covers its action and deployment policies. RED's
   action entropy collapsed (3.8 → 2.2) while BLUE's did not.
 * The population search tunes four settings: `learning_rate.BLUE`, `learning_rate.RED`,
@@ -172,6 +173,17 @@ checked at the start of each generation, and the run prints a line when it caps.
 at about 8 GiB of CPU RAM (batch size 64, rollout steps 256). With WSL's default memory limit
 (half the PC's RAM) only one or two fit. Raise the limit in `%UserProfile%\.wslconfig`
 (`[wsl2]` / `memory=28GB`), then run `wsl --shutdown`.
+
+GPU memory is capped too. Without preallocation, JAX grows its GPU memory on demand and keeps it
+until the process exits. The members that keep running then take over the memory a finished
+member released, and a member that starts later in the generation fails with a CUDA error. This
+happened on a 12 GB GPU in generation 3. Each parallel member is therefore capped at
+`member_gpu_memory_gib` (default 3.5) with `XLA_PYTHON_CLIENT_MEM_FRACTION`. The number running at
+once is limited to `floor(0.9 × GPU memory / (member_gpu_memory_gib + 0.5))`, with 0.5 GiB per process
+for the CUDA context. On a 12 GB GPU that is 2 members. A member's arrays peak at about 2.1 GiB, but
+fragmentation needs headroom: a 2.5 GiB cap ran out of memory in the update. JAX's `platform`
+allocator avoids fragmentation, but it made the update 3–4× slower. `member_gpu_memory_gib=0`
+removes the cap.
 
 In parallel mode, member output goes only to `generation_*/member_*/train.log`; the main log gets
 a start and a finish line per member. The memory line in each `train.log` covers that member's
