@@ -288,10 +288,11 @@ def train_population(
             with ThreadPoolExecutor(max_workers=concurrent) as pool:
                 futures = [pool.submit(run_trial, member, trial) for member, trial in trials]
                 for future in as_completed(futures):
-                    if future.exception() is not None:
+                    error = future.exception()
+                    if error is not None:
                         for pending in futures:
                             pending.cancel()   # running trials finish; queued ones never start
-                        raise future.exception()
+                        raise error
 
         results = []
         for member, trial in trials:
