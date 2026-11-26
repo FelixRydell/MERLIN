@@ -137,8 +137,17 @@ def train_population(
     league_size: int = 3,
     parallel_members: int = 1,
     member_memory_gib: float = 9.0,
+    resume: str | Path | None = None,
 ) -> Path:
     """Run PPO trials, up to `parallel_members` at a time.
+
+    resume: an existing runs/pbt/... folder. Its finished generations (all
+    members in population.jsonl) are replayed, not retrained: the same ranking
+    and the same random replacements restore the state after the last finished
+    generation, and training continues with the next one in the same folder. An
+    unfinished generation folder is renamed to generation_NNN_failed. Use the
+    same run config, method configs, members, epochs_per_generation and
+    search_seed as the original run; mismatching settings or checkpoints raise.
 
     The population budget overrides run_config['epochs']. Parallel trials share
     the GPU, so each is started with XLA_PYTHON_CLIENT_PREALLOCATE=false, and
@@ -198,8 +207,13 @@ def train_population(
         initial_epoch = int(path.parent.name.removeprefix("epoch_"))
         initial = str(path)
 
-    # Same layout as single runs: runs/pbt/yYY_wWW/NN_Weekday/NNN
-    output = create_run_folder("pbt", root=root / "runs")
+    if resume is None:
+        # Same layout as single runs: runs/pbt/yYY_wWW/NN_Weekday/NNN
+        output = create_run_folder("pbt", root=root / "runs")
+    else:
+        output = Path(resume).expanduser().resolve()
+        if not (output / "population.jsonl").is_file():
+            raise ValueError(f"resume: {output} has no population.jsonl (no finished generation).")
     # Fixed settings for the paper values file, read once so later edits to the
     # configs do not leak into this run's report. Tuned keys are reported under pbt.*.
     tuned: dict[str, set[str]] = {}
@@ -234,9 +248,82 @@ def train_population(
     checkpoints = [initial] * members
     winners: list[dict[str, Any]] = []
     history = output / "population.jsonl"
+
+    def rank_results(results: list[dict[str, Any]], generation: int) -> tuple[dict[str, Any], dict[int, list[dict[str, Any]]]]:
+        """Sort results best first (in place); return the best row and every member's lineage."""
+        # Shuffle ties reproducibly before ranking.
+        rng.shuffle(results)
+        # min(BLUE, RED) first; the mean breaks ties (e.g. while every BLUE still loses).
+        results.sort(key=lambda row: (row["score"], sum(row["win_rates"].values())), reverse=True)
+        lineage = {
+            row["member"]: ancestry[row["member"]] + [{
+                "generation": generation, "member": row["member"], "parameters": row["parameters"],
+                "score": row["score"], "win_rates": row["win_rates"],
+            }]
+            for row in results
+        }
+        return results[0], lineage
+
+    def advance(results: list[dict[str, Any]], best: dict[str, Any], lineage: dict[int, list[dict[str, Any]]],
+                generation: int, epoch: int) -> None:
+        """Truncation selection: the bottom quarter copies a top-quarter member and perturbs its settings."""
+        winners.append({"generation": generation, "epoch": epoch, "member": best["member"],
+                        "snapshot": best["snapshot"]})
+        for row in results:
+            checkpoints[row["member"]] = row["checkpoint"]
+        ancestry[:] = [lineage[member] for member in range(members)]
+        count = max(1, members // 4)
+        for loser in results[-count:]:
+            donor = rng.choice(results[:count])
+            index = loser["member"]
+            checkpoints[index] = donor["checkpoint"]
+            ancestry[index] = list(lineage[donor["member"]])
+            settings[index] = {
+                key: min(4 * baseline[key], max(baseline[key] / 4, value * rng.choice((0.8, 1.25))))
+                for key, value in donor["parameters"].items()
+            }
+
+    start = 1
+    if resume is not None:
+        recorded: dict[int, list[dict[str, Any]]] = {}
+        for line in history.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                recorded.setdefault(int(row["generation"]), []).append(row)
+        while len(recorded.get(start, [])) == members:
+            epoch = initial_epoch + start * epochs_per_generation
+            # Rows were written in member order, which is the order ranking started from.
+            results = sorted(recorded.pop(start), key=lambda row: row["member"])
+            for row in results:
+                member = row["member"]
+                if (row["epoch"], row["parent_checkpoint"], row["parameters"]) != (epoch, checkpoints[member], settings[member]):
+                    raise ValueError(
+                        f"resume: generation {start} member {member} does not match this call "
+                        "(members, epochs_per_generation, search_seed, starting checkpoint or tuned configs differ)."
+                    )
+            best, lineage = rank_results(results, start)
+            if start == generations:
+                raise ValueError(f"resume: all {generations} generations of {output} are already finished.")
+            advance(results, best, lineage, start, epoch)
+            start += 1
+        if start == 1 or recorded:
+            raise ValueError(
+                f"resume: population.jsonl of {output} needs complete generations 1..N "
+                f"({members} rows each) and nothing after them."
+            )
+        unfinished = output / f"generation_{start:03}"
+        if unfinished.exists():
+            target = output / f"generation_{start:03}_failed"
+            suffix = 1
+            while target.exists():
+                suffix += 1
+                target = output / f"generation_{start:03}_failed{suffix}"
+            unfinished.rename(target)
+            print(f"Moved the unfinished generation to {target}", flush=True)
+        print(f"Resuming at generation {start} (replayed generations 1-{start - 1}).", flush=True)
     print(f"Population results in {output}", flush=True)
 
-    for generation in range(1, generations + 1):
+    for generation in range(start, generations + 1):
         epoch = initial_epoch + generation * epochs_per_generation
         trials = []
         for member in range(members):
@@ -331,18 +418,7 @@ def train_population(
             with history.open("a") as file:
                 file.write(json.dumps(row, allow_nan=False) + "\n")
 
-        # Shuffle ties reproducibly before ranking.
-        rng.shuffle(results)
-        # min(BLUE, RED) first; the mean breaks ties (e.g. while every BLUE still loses).
-        results.sort(key=lambda row: (row["score"], sum(row["win_rates"].values())), reverse=True)
-        best = results[0]
-        lineage = {
-            row["member"]: ancestry[row["member"]] + [{
-                "generation": generation, "member": row["member"], "parameters": row["parameters"],
-                "score": row["score"], "win_rates": row["win_rates"],
-            }]
-            for row in results
-        }
+        best, lineage = rank_results(results, generation)
         (output / "best.json").write_text(json.dumps({**best, "lineage": lineage[best["member"]]}, indent=2) + "\n")
         _write_paper_values(output / "pbt_values.tex", output, best, lineage[best["member"]], fixed_values)
         print(f"Generation {generation}: best member {best['member']}, score {best['score']:.3f}", flush=True)
@@ -356,20 +432,6 @@ def train_population(
             )
         if generation == generations:
             break
-        winners.append({"generation": generation, "epoch": epoch, "member": best["member"],
-                        "snapshot": best["snapshot"]})
-        for row in results:
-            checkpoints[row["member"]] = row["checkpoint"]
-        ancestry = [lineage[member] for member in range(members)]
-        count = max(1, members // 4)
-        for loser in results[-count:]:
-            donor = rng.choice(results[:count])
-            index = loser["member"]
-            checkpoints[index] = donor["checkpoint"]
-            ancestry[index] = list(lineage[donor["member"]])
-            settings[index] = {
-                key: min(4 * baseline[key], max(baseline[key] / 4, value * rng.choice((0.8, 1.25))))
-                for key, value in donor["parameters"].items()
-            }
+        advance(results, best, lineage, generation, epoch)
 
     return output

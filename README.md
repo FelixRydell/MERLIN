@@ -128,6 +128,18 @@ wrote, so it could not complete a generation. It now works as follows.
   (`runs/ppo_baseline/...`): `generation_*/crossplay.json`, `population.jsonl`, `best.json` and
   `pbt_values.tex`. Runs before 2026-11-26 used `runs/pbt/population_*`.
 
+### Resuming a crashed search
+
+`train_population(..., resume="runs/pbt/y26_w48/03_Thursday/000")` continues a search in its own
+folder. Generations with all members in `population.jsonl` are not retrained. Their recorded scores
+are ranked again with the same `search_seed`, so the same members are replaced, with the same donors
+and the same ×0.8/×1.25 steps, as in the original run. Training then continues with the first
+unfinished generation, and that generation's partial folder is renamed `generation_NNN_failed`.
+Use the same run config, method configs, `members`, `epochs_per_generation` and `search_seed`.
+A mismatch in a member's settings, epoch or parent checkpoint raises an error. Changing the base
+learning rates or entropy coefficients also causes one. Runs from code before the per-team
+learning rates (a single `learning_rate` key in `population.jsonl`) cannot be resumed.
+
 ## Calmer action updates (after the first population run)
 
 The first population run (generation 1, 50 epochs per member) learned: BLUE went from 0% to about

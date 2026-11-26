@@ -106,6 +106,10 @@ def main() -> None:
             # Members trained at the same time (they share the GPU). Capped at
             # run time by free RAM, about 8-9 GiB per member: see the README.
             parallel_members=4,
+            # Continue a crashed search: its runs/pbt/... folder. Finished
+            # generations are replayed, not retrained; keep every other setting
+            # and the method configs as in the original run.
+            resume=None,
         )
     else:
         from source.project.training.train import train
