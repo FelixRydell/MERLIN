@@ -1,5 +1,5 @@
 
-learning_rate: 0.00003 # was 0.00006; 3.2e-5 was the best member of the first population run
+learning_rate: 0.00006 # 0.0003
 max_grad_norm: 0.5
 adam_eps: 0.00001
 weight_decay: 0.0001

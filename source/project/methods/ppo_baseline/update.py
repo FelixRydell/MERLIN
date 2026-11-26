@@ -27,53 +27,25 @@ TrainStates = dict[str, TeamStates]
 ## Configuration
 ############################################################################################################################
 
-def team_entropy_coefficients(value: Any) -> dict[str, float]:
-    """Return {"BLUE": c, "RED": c}; a single number applies to both teams."""
-    if not isinstance(value, Mapping):
-        value = {"BLUE": value, "RED": value}
-    if set(value) != {"BLUE", "RED"}:
-        raise ValueError("entropy_coefficient must be a number or a BLUE/RED mapping.")
-    result = {}
-    for team, coefficient in value.items():
-        if (isinstance(coefficient, bool) or not isinstance(coefficient, (int, float))
-                or not math.isfinite(coefficient) or coefficient < 0):
-            raise ValueError(f"entropy_coefficient/{team} must be a finite nonnegative number.")
-        result[team] = float(coefficient)
-    return result
-
-##
-
-def validate_target_kl(value: Any) -> float | None:
-    """target_kl is None (no early stop) or a finite positive number."""
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-        raise ValueError("target_kl must be null or a finite positive number.")
-    return float(value)
-
-##
-
 def load_ppo_settings(config: Mapping[str, Any]) -> dict[str, Any]:
     """Validate already loaded PPO settings; perform no file reading."""
 
     settings = dict(config)
-    settings.setdefault("target_kl", None)
+    
     required = {
         "gae_lambda", "clip_epsilon", "value_clip_epsilon", "value_coefficient",
         "entropy_coefficient", "normalize_advantages", "epochs", "sequence_length",
-        "minibatch_sequences", "deployment_epochs", "deployment_minibatch_games", "target_kl",
+        "minibatch_sequences", "deployment_epochs", "deployment_minibatch_games",
     }
     if settings.keys() != required:
         raise ValueError(
             f"PPO keys: missing={sorted(required - settings.keys())}, "
             f"unknown={sorted(settings.keys() - required)}"
         )
-    settings["entropy_coefficient"] = team_entropy_coefficients(settings["entropy_coefficient"])
-    settings["target_kl"] = validate_target_kl(settings["target_kl"])
     for name in ("epochs", "sequence_length", "minibatch_sequences", "deployment_epochs", "deployment_minibatch_games"):
         if type(settings[name]) is not int or settings[name] < 1:
             raise ValueError(f"{name} must be a positive integer.")
-    for name in ("gae_lambda", "clip_epsilon", "value_clip_epsilon", "value_coefficient"):
+    for name in ("gae_lambda", "clip_epsilon", "value_clip_epsilon", "value_coefficient", "entropy_coefficient"):
         value = settings[name]
         if name == "value_clip_epsilon" and value is None:
             continue
@@ -305,14 +277,13 @@ def _make_ppo_updater(
     compact_actions: bool = False,
     evaluate_deployment: Callable[..., Any] | None = None,
     target_kl: float | None = None,
-    team: str,
 ) -> Callable[..., Any]:
     epochs = settings["epochs"] if recurrent else settings["deployment_epochs"]
     minibatch_size = settings["minibatch_sequences"] if recurrent else settings["deployment_minibatch_games"]
     clip = float(settings["clip_epsilon"])
     value_clip = settings["value_clip_epsilon"]
     value_coefficient = float(settings["value_coefficient"])
-    entropy_coefficient = team_entropy_coefficients(settings["entropy_coefficient"])[team]
+    entropy_coefficient = float(settings["entropy_coefficient"])
     if not recurrent and evaluate_deployment is None:
         raise ValueError("Deployment updates require an evaluation function.")
 
@@ -564,7 +535,7 @@ def make_update_agents(
             raise ValueError("Action keep fractions must be in (0, 1].")
     update_action = {
         team: _make_ppo_updater(
-            settings, recurrent=True, target_kl=target_kl, team=team,
+            settings, recurrent=True, target_kl=target_kl,
             reconstruct_observation=reconstructors.get(team),
             compact_actions=keep_fractions.get(team, 1.0) < 1.0,
         )
@@ -573,16 +544,16 @@ def make_update_agents(
     # One-pass updater applied to each time slice when streaming chunks.
     update_action_slice = {
         team: _make_ppo_updater(
-            {**settings, "epochs": 1}, recurrent=True, target_kl=target_kl, team=team,
+            {**settings, "epochs": 1}, recurrent=True, target_kl=target_kl,
             reconstruct_observation=reconstructors.get(team),
         )
         for team in teams
     } if time_chunk is not None else {}
     update_deploy_B = _make_ppo_updater(
-        settings, recurrent=False, evaluate_deployment=infer_evaluate_dep_B, team="BLUE",
+        settings, recurrent=False, evaluate_deployment=infer_evaluate_dep_B,
     )
     update_deploy_R = _make_ppo_updater(
-        settings, recurrent=False, evaluate_deployment=infer_evaluate_dep_R, team="RED",
+        settings, recurrent=False, evaluate_deployment=infer_evaluate_dep_R,
     )
 
     ##
