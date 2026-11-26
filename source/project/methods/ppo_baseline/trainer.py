@@ -31,7 +31,9 @@ from source.project.methods.ppo_baseline.rollout_adapter import (
     reconstruct_observation,
 )
 from source.project.methods.ppo_baseline.advantages import make_compute_advantages
-from source.project.methods.ppo_baseline.update import make_update_agents
+from source.project.methods.ppo_baseline.update import (
+    make_update_agents, team_entropy_coefficients, validate_target_kl,
+)
 
 
 ############################################################################################################################
@@ -350,11 +352,12 @@ class PPOTrainer:
         if "epochs" in loaded:
             raise ValueError("ppo.yml epochs was replaced by the run config's 'reuse'.")
         settings.setdefault("epochs", self.config.get("reuse"))
+        settings.setdefault("target_kl", None)
         required = {
             "gamma", "gae_lambda", "clip_epsilon", "value_clip_epsilon",
             "value_coefficient", "entropy_coefficient", "normalize_advantages",
             "epochs", "sequence_length", "minibatch_sequences",
-            "deployment_epochs", "deployment_minibatch_games",
+            "deployment_epochs", "deployment_minibatch_games", "target_kl",
         }
         if set(settings) != required:
             raise ValueError(
@@ -366,7 +369,7 @@ class PPOTrainer:
                 raise ValueError(f"{'reuse' if name == 'epochs' else name} must be a positive integer.")
         for name in (
             "gamma", "gae_lambda", "clip_epsilon", "value_clip_epsilon",
-            "value_coefficient", "entropy_coefficient",
+            "value_coefficient",
         ):
             value = settings[name]
             if name == "value_clip_epsilon" and value is None:
@@ -380,6 +383,8 @@ class PPOTrainer:
             settings[name] = float(value)
         if type(settings["normalize_advantages"]) is not bool:
             raise ValueError("normalize_advantages must be boolean.")
+        settings["entropy_coefficient"] = team_entropy_coefficients(settings["entropy_coefficient"])
+        settings["target_kl"] = validate_target_kl(settings["target_kl"])
         self._ppo_settings = dict(settings)
         self.config["ppo"] = dict(self._ppo_settings)
         if "gamma" in self.config and float(self.config["gamma"]) != settings["gamma"]:
@@ -400,6 +405,7 @@ class PPOTrainer:
             },
             action_keep_fractions={team: keep_fraction for team in ataraxos_teams},
             time_chunk=self.config.get("optimization step length"),
+            target_kl=self._ppo_settings["target_kl"],
         )
 
     ##
