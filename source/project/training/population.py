@@ -19,27 +19,12 @@ import yaml
 
 ##
 
-def _get_parameter(settings: dict[str, Any], key: str) -> Any:
-    """Read a possibly nested key; "entropy_coefficient.RED" means settings["entropy_coefficient"]["RED"]."""
-    *parents, leaf = key.split(".")
-    for part in parents:
-        settings = settings[part]
-    return settings[leaf]
-
-##
-
 def _set_parameter(config_dir: Path, filename: str, key: str, value: float) -> None:
     path = config_dir / filename
     settings = yaml.safe_load(path.read_text(encoding="utf-8"))
-    *parents, leaf = key.split(".")
-    node = settings
-    for part in parents:
-        if not isinstance(node.get(part), dict):
-            raise KeyError(f"{path} has no mapping {part!r} for {key!r}")
-        node = node[part]
-    if leaf not in node:
+    if key not in settings:
         raise KeyError(f"{path} has no key {key!r}")
-    node[leaf] = value
+    settings[key] = value
     path.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
 
 
@@ -102,11 +87,10 @@ def train_population(
         raise ValueError("population.yml: evaluation games >= 1 and league size >= 0 required.")
     parameters = {
         "learning_rate": "opt_action.yml",
-        "entropy_coefficient.BLUE": "ppo.yml",
-        "entropy_coefficient.RED": "ppo.yml",
+        "entropy_coefficient": "ppo.yml",
     }
     baseline = {
-        key: float(_get_parameter(yaml.safe_load((configs / filename).read_text()), key))
+        key: float(yaml.safe_load((configs / filename).read_text())[key])
         for key, filename in parameters.items()
     }
     if any(not math.isfinite(v) or v <= 0 for v in baseline.values()):

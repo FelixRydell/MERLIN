@@ -124,21 +124,3 @@ wrote, so it could not complete a generation. It now works as follows.
   collapse.
 * Settings live in `methods/ppo_baseline/configs/population.yml` (`evaluation games`, `league size`).
   Results are in `runs/pbt/population_*/generation_*/crossplay.json` and `population.jsonl`.
-
-## Calmer action updates (after the first population run)
-
-The first population run (generation 1, 50 epochs per member) learned: BLUE went from 0% to about
-28% self-play wins and games grew from about 4 to 18 rounds. But every action update moved the policy
-far: KL 0.1–0.18 and clip fraction 0.5–0.65, both rising over training. The lowest learning rate
-(3.2e-5) clearly did best. Changes:
-
-* `ppo.yml` `minibatch_sequences`: 16 → 64. That is 4× fewer, 4× larger Adam steps per rollout. It
-  also uses the GPU better, since the update was about 90% of epoch time.
-* `ppo.yml` `target_kl: 0.03`. An action update stops its remaining minibatches once one minibatch's
-  estimated KL to the rollout policy exceeds this. `null` disables it. Deployment updates are not
-  KL-stopped. `update/action/*/kl_stopped` and `optimizer_steps` show how often it triggers.
-* `opt_action.yml` `learning_rate`: 6e-5 → 3e-5.
-* `ppo.yml` `entropy_coefficient` is now per team (`{BLUE: 0.01, RED: 0.02}`). A single number still
-  applies to both teams. Each team's coefficient covers its action and deployment policies. RED's
-  action entropy collapsed (3.8 → 2.2) while BLUE's did not. The population search tunes
-  `entropy_coefficient.BLUE` and `entropy_coefficient.RED` separately, alongside `learning_rate`.
