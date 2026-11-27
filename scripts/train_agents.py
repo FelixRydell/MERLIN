@@ -39,8 +39,8 @@ def main() -> None:
         "checkpoint": args.checkpoint,
         "seed": args.seed,
         ## configs/agents.yml
-        "BLUE full info": True,
-        "RED full info": True,
+        "BLUE full info": False,
+        "RED full info": False,
         "batch size": 64,
         # Decisions per environment collected before an update.
         "rollout steps": 256, # Full: 1440
@@ -48,12 +48,32 @@ def main() -> None:
         "epochs": 10000,
         "reuse": 4,
 
-        "population training": True,
-    
+        "population based training": {
+            "apply": True,               # False = one normal training run
+            "members": 4,
+            "generations": 10,
+            "epochs per generation": 50, # Replaces "epochs" above.
+            "search seed": 123,
+            # Members trained at the same time (they share the GPU). Capped at
+            # run time by free RAM ("member memory gib" each, a member peaks at
+            # about 8 GiB) and by GPU memory ("member gpu memory gib" + 0.5 each:
+            # 3.5 fits 2 on a 12 GB GPU; on a 24 GB GPU 5 fits 3 and <= 4 fits 4).
+            # See the README.
+            "parallel members": 4,
+            "member memory gib": 9.0,
+            "member gpu memory gib": 3.5,
+            # Continue a crashed search: its folder relative to runs/pbt, e.g.
+            # "y26_w48/03_Thursday/000" (None = new search). Finished generations
+            # are replayed, not retrained; keep every other setting and the
+            # method configs as in the original run.
+            "resume": None,
+        },
+
         "best response": {
-            "epochs": 20,
-            "evaluation games": 256,  # Candidate selection.
-            "test games": 256,        # Independent final comparison.
+            "epochs": 50,                  # Response update cycles.
+            "evaluation cycles": [25, 50], # Validated candidates (cycle 0 = unchanged is always one).
+            "evaluation games": 128,       # Candidate selection.
+            "test games": 128,             # Independent final comparison.
             "interval": 100,
         },
 
@@ -94,26 +114,10 @@ def main() -> None:
 
     ## The coordinator validates methods and supported pairings.
     ## Run training
-    if run_config["population training"]:
+    if run_config["population based training"]["apply"]:
         from source.project.training.population import train_population
 
-        train_population(
-            run_config,
-            members=4,
-            generations=10,
-            epochs_per_generation=50,
-            search_seed=123,
-            # Members trained at the same time (they share the GPU). Capped at
-            # run time by free RAM, about 8-9 GiB per member, and by GPU memory
-            # (member_gpu_memory_gib=3.5 each, so 2 on a 12 GB GPU; with 5 on a
-            # 24 GB GPU, 3 at a time, and 4 at a time needs <= 4): see the README.
-            parallel_members=4,
-            # Continue a crashed search: its folder relative to runs/pbt, e.g.
-            # resume="y26_w48/03_Thursday/000" (None = new search). Finished
-            # generations are replayed, not retrained; keep every other setting
-            # and the method configs as in the original run.
-            resume=None,
-        )
+        train_population(run_config)
     else:
         from source.project.training.train import train
 

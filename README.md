@@ -109,6 +109,19 @@ same.
 
 ## Population search (`training/population.py`)
 
+The search is configured in `scripts/train_agents.py`, in the run config block
+`"population based training"`:
+
+- `apply`: `True` runs the search; `False` runs one normal training run.
+- `members` and `generations`.
+- `epochs per generation`: this replaces `epochs`.
+- `search seed`.
+- `parallel members`, `member memory gib` and `member gpu memory gib`: see below.
+- `resume`.
+
+Unknown keys raise an error. The block is not written into the `run.*` paper values; the `pbt.*`
+keys already hold these settings. Each member trains with `apply: False`.
+
 The old selection scored members against the epoch-0 agents and needed a `panel.json` that nothing
 wrote, so it could not complete a generation. It now works as follows.
 
@@ -130,12 +143,12 @@ wrote, so it could not complete a generation. It now works as follows.
 
 ### Resuming a crashed search
 
-`train_population(..., resume="y26_w48/03_Thursday/000")` continues a search in its own folder.
+`"resume": "y26_w48/03_Thursday/000"` in the block continues a search in its own folder.
 The path counts from `runs/pbt/`; an absolute path also works. Generations with all members in `population.jsonl` are not retrained. Their recorded scores
-are ranked again with the same `search_seed`, so the same members are replaced, with the same donors
+are ranked again with the same `search seed`, so the same members are replaced, with the same donors
 and the same ×0.8/×1.25 steps, as in the original run. Training then continues with the first
 unfinished generation, and that generation's partial folder is renamed `generation_NNN_failed`.
-Use the same run config, method configs, `members`, `epochs_per_generation` and `search_seed`.
+Use the same run config, method configs, `members`, `epochs per generation` and `search seed`.
 A mismatch in a member's settings, epoch or parent checkpoint raises an error. Changing the base
 learning rates or entropy coefficients also causes one. Runs from code before the per-team
 learning rates (a single `learning_rate` key in `population.jsonl`) cannot be resumed.
@@ -164,11 +177,11 @@ far: KL 0.1–0.18 and clip fraction 0.5–0.65, both rising over training. The 
 
 ## Parallel population members
 
-`train_population(..., parallel_members=N)` (default 1; set in `scripts/train_agents.py`) trains
+`"parallel members": N` (default 1) in the block trains
 up to N members of a generation at the same time. They share the GPU. Each parallel member starts with
 `XLA_PYTHON_CLIENT_PREALLOCATE=false`, because by default JAX reserves 75% of the GPU per process.
 
-The real number running at once is capped by RAM: `floor(MemAvailable / member_memory_gib)` (default 9),
+The real number running at once is capped by RAM: `floor(MemAvailable / member memory gib)` (default 9),
 checked at the start of each generation, and the run prints a line when it caps. One member peaks
 at about 8 GiB of CPU RAM (batch size 64, rollout steps 256). With WSL's default memory limit
 (half the PC's RAM) only one or two fit. Raise the limit in `%UserProfile%\.wslconfig`
@@ -178,16 +191,16 @@ GPU memory is capped too. Without preallocation, JAX grows its GPU memory on dem
 until the process exits. The members that keep running then take over the memory a finished
 member released, and a member that starts later in the generation fails with a CUDA error. This
 happened on a 12 GB GPU in generation 3. Each parallel member is therefore capped at
-`member_gpu_memory_gib` (default 3.5) with `XLA_PYTHON_CLIENT_MEM_FRACTION`. The number running at
-once is limited to `floor(0.9 × GPU memory / (member_gpu_memory_gib + 0.5))`, with 0.5 GiB per process
+`member gpu memory gib` (default 3.5) with `XLA_PYTHON_CLIENT_MEM_FRACTION`. The number running at
+once is limited to `floor(0.9 × GPU memory / (member gpu memory gib + 0.5))`, with 0.5 GiB per process
 for the CUDA context. On a 12 GB GPU that is 2 members. A member's arrays peak at about 2.1 GiB, but
 fragmentation needs headroom: a 2.5 GiB cap ran out of memory in the update. JAX's `platform`
-allocator avoids fragmentation, but it made the update 3–4× slower. `member_gpu_memory_gib=0`
+allocator avoids fragmentation, but it made the update 3–4× slower. `"member gpu memory gib": 0`
 removes the cap.
 
 The cap covers only JAX's array pool. A member also holds a CUDA context, cuBLAS/cuDNN and compiler
 scratch outside it, so `nvidia-smi` shows about cap + 0.4–1.3 GiB per member. With
-`member_gpu_memory_gib=5` on a 24 GB GPU, 3 members run at a time (3 × ~6.3 GiB ≈ 19 GiB); 4 at a time
+`"member gpu memory gib": 5` on a 24 GB GPU, 3 members run at a time (3 × ~6.3 GiB ≈ 19 GiB); 4 at a time
 needs a cap of at most 4.
 
 Members start one at a time, at least 20 s apart. A member starts only when `nvidia-smi` and
@@ -196,11 +209,101 @@ still compiling and growing. If a member fails (for example a CUDA out-of-memory
 from the Linux/WSL out-of-memory killer), the main log prints the failure and the end of its log at
 once. That log is kept as `train_failed_N.log`. The member is restarted from its parent checkpoint
 when there is room, up to 2 times. After that the other members are stopped and the generation
-fails, so `resume=` can continue the run.
+fails, so `"resume"` can continue the run.
 
 In parallel mode, member output goes only to `generation_*/member_*/train.log`; the main log gets
 a start and a finish line per member. The memory line in each `train.log` covers that member's
 process only.
+
+## Learning curves (`scripts/learning_curve.py`)
+
+For a normal (non-PBT) training run, `python -m scripts.learning_curve --run y26_w48/03_Thursday/005`
+(from the MERLIN folder; `--run latest`, the default, takes the run with the newest checkpoint)
+freezes the BLUE and RED agents of the `frozen epochs` (default 100, 500, 1000, 2000, 4000). Each
+frozen agent then plays the other team's agents from epochs 0, 100, 200, ... up to the largest
+frozen epoch, 128 games per match. Frozen BLUE at E against RED at e is the match BLUE(E) vs RED(e).
+A match that is in both lists, such as BLUE(500) vs RED(2000), is played once. Each match has its own
+evaluation key, built from the seed and both epochs, so its result does not depend on which other
+matches run. With the defaults that is 385 matches.
+
+The run needs a checkpoint at each of those epochs. `train_agents.py` saves every 10 epochs, so
+this is met. For a run that was resumed into a new folder, pass both folders (`--run A B`); for an
+epoch saved in both, the later folder wins. The agents are built from the run's own saved configs.
+Seed, batch size, chunk steps, max steps and top p come from the run's `evaluation` settings unless
+set in the script.
+
+Results go to `<run>/learning_curve/`:
+
+- `learning_curve.csv`: one row per frozen team, frozen epoch and opponent epoch, with the frozen
+  team's win rate over finished games, a 95% Wilson interval, wins, finished games and unfinished
+  games.
+- `learning_curve.json`: the same data as `curves[team][frozen epoch]`.
+- `learning_curve_values.tex`: the same data as `\val{...}` macros for the paper, in the same format
+  as `pbt_values.tex` (see below). `curve.<TEAM>.<frozen epoch>.<opponent epoch>.win_rate`, `.ci_low`
+  and `.ci_high` are in %, and `.wins`, `.completed` and `.unfinished` are counts.
+  `curve.<TEAM>.<frozen epoch>.mean_win_rate` is the mean over all opponents, for example
+  `\val{curve.BLUE.4000.mean_win_rate}`. The file also holds the evaluation settings
+  (`curve.games`, `curve.max_steps`, ...) and the run's settings (`curve.run.*`, `curve.ppo.*`,
+  `curve.opt_action.*`, ...).
+- `matches.jsonl`: one row per match, written as soon as the match finishes. A rerun skips the
+  matches already in it, so an interrupted evaluation continues. The settings it ran with are in
+  `settings.json`, and a rerun with other settings stops with an error.
+
+## Best response during training (`best response` in `train_agents.py`)
+
+Every `test dictionary/best response/interval` epochs, normal training runs a short best-response test.
+It trains a separate copy of BLUE's action policy against the current RED for `best response/epochs`
+update cycles, and then does the same for RED. The updates use complete games and +1/-1 outcomes, and
+the main training is not changed.
+
+`evaluation cycles` (default: halfway and the last cycle; `train_agents.py` uses `[25, 50]` with
+`epochs: 50`) sets after which cycles the response is validated on `evaluation games` games. The
+unchanged policy (cycle 0) and the last cycle are always validated. The best of these candidates is
+then measured on `test games` new games, and compared with the unchanged policy on the same games.
+Before 2026-11-27 the cycles were fixed at 0, 1, 2, 5, 10 and 20.
+
+## Best responses (`scripts/best_response.py`)
+
+`python -m scripts.best_response --run y26_w48/03_Thursday/005` (or `--run latest`) measures how
+exploitable a normal training run's agents are. It does this for each of the `epochs` (default 100,
+500, 1000, 2000, 4000):
+
+1. Both teams' agents of that epoch are frozen.
+2. BLUE alone continues normal PPO training against the frozen RED for `response epochs` (default
+   500). Separately, RED trains against the frozen BLUE.
+3. Both kinds of training update the action and deployment policies. They start from that epoch's
+   checkpoint, including its optimizer state, and use the run's own saved configs and
+   `run_config.yml`.
+
+With the defaults that is 10 responses. The trainer supports this through the run config key
+`train teams` (default `[BLUE, RED]`); the other team keeps its parameters. The evaluation checks
+that the frozen side did not change.
+
+Each response is evaluated against its frozen opponent before and after training, 128 games each,
+from the responding team's point of view:
+
+- wins, ties and losses;
+- score = wins + ties / 2, and score / games.
+
+The game itself has no draw. A tie here is a game that has not finished within the evaluation's
+`max steps`. The before and after measurements of an epoch use the same evaluation key.
+
+Each response is a separate process, started like the population members (see above): `parallel`,
+`member memory gib` and `member gpu memory gib`, with the same staggered starts and restarts.
+Results go to `<run>/best_response/`:
+
+- `best_response.csv` and `best_response.json`: one row per epoch and team.
+- `best_response_values.tex`: the same as `\val{...}` macros:
+  - `br.<TEAM>.<epoch>.before.wins`, `.ties`, `.losses` and `.score`, and the same with `after`;
+  - `.win_rate`, `.tie_rate`, `.loss_rate` and `.score_rate` in %;
+  - `br.<TEAM>.<epoch>.score_rate_change` in percentage points, for example
+    `\val{br.RED.1000.score_rate_change}`;
+  - the settings, as `br.response_epochs`, `br.games`, `br.run.*`, `br.ppo.*`, and so on.
+- `epoch_EEEEE_TEAM/`: one folder per response, with its `train.log`.
+
+A response saves a checkpoint every `checkpoint interval` epochs (default 100). A rerun skips
+finished responses and continues unfinished ones from their newest checkpoint. Afterwards, only the
+final checkpoint of each response is kept, since each one is about 300 MB.
 
 ## Values for the paper (`pbt_values.tex`)
 

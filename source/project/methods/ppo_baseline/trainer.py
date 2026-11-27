@@ -397,8 +397,14 @@ class PPOTrainer:
         )
         get_observations = {"BLUE": self.get_obs_B, "RED": self.get_obs_R}
         keep_fraction = self.config.get("ataraxos action keep fraction", 0.5)
+        # Run config "train teams": the teams whose action and deployment policies are
+        # updated (default both). The others play with frozen parameters (best responses).
+        train_teams = self.config.get("train teams", ["BLUE", "RED"])
+        if isinstance(train_teams, str) or not set(train_teams) <= {"BLUE", "RED"} or not train_teams:
+            raise ValueError("train teams must be a list of BLUE and/or RED.")
         self._update = make_update_agents(
             self._ppo_settings, self.infer_evaluate_dep_B, self.infer_evaluate_dep_R,
+            teams=tuple(team for team in ("BLUE", "RED") if team in train_teams),
             observation_reconstructors={
                 team: partial(reconstruct_observation, get_observations[team])
                 for team in ataraxos_teams

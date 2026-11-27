@@ -63,7 +63,7 @@ def select_checkpoint(config, *, method: str = "ppo_baseline"):
     if choice == "fresh":
         return None
     if choice == "latest":
-        candidates = [path for path in (Path("runs") / method).glob("**/epoch_*/checkpoint")
+        candidates = [path for path in (Path("runs") / method).glob("*/*/*/epoch_*/checkpoint")
                       if path.is_dir() and path.parent.name.removeprefix("epoch_").isdigit()]
         if not candidates:
             raise FileNotFoundError(f"No checkpoints found in runs/{method}.")

@@ -87,7 +87,12 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
     target_kl = float(settings.get("target KL", 0.02))
     if not math.isfinite(target_kl) or target_kl <= 0:
         raise ValueError("best response/target KL must be finite and positive.")
-    evaluation_cycles = {cycle for cycle in (0, 1, 2, 5, 10, 20, cycles) if cycle <= cycles}
+    # Validation checkpoints (candidates for selection); the unchanged policy (cycle 0) and
+    # the last cycle are always measured. Default: halfway and at the end.
+    requested = settings.get("evaluation cycles", [cycles // 2, cycles])
+    if not isinstance(requested, (list, tuple)) or not all(type(cycle) is int and 0 <= cycle <= cycles for cycle in requested):
+        raise ValueError("best response/evaluation cycles must be a list of integers between 0 and epochs.")
+    evaluation_cycles = {0, cycles, *requested}
     env = trainer.env
     reset = jax.jit(checkify.checkify(env.reset))
     seed = settings.get("seed", trainer.config["seed"])

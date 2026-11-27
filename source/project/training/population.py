@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from collections import deque
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -196,17 +197,26 @@ def _exit_reason(code: int) -> str:
     return f"killed by {name}{hint}"
 
 
+def _reset_member(trial: Path) -> None:
+    """Start a failed member over from its parent checkpoint."""
+    shutil.rmtree(trial / "runs", ignore_errors=True)
+    (trial / "agents.msgpack").unlink(missing_ok=True)
+
+
 def _train_parallel(
     trials: list[tuple[int, Path]], *, command: list[str], concurrent: int, extra_env: dict[str, str],
     member_memory_gib: float, member_gpu_gib: float, label: str,
+    names: dict[int, str] | None = None, before_retry: Callable[[Path], None] = _reset_member,
 ) -> None:
     """Train members as separate processes, at most `concurrent` at a time.
 
     A member is started only when the GPU and RAM have room for it on top of the
-    members still warming up. A member that fails is reported at once and
-    restarted from scratch (up to _START_RETRIES times); after that the
-    remaining members are stopped and the generation fails.
+    members still warming up. A member that fails is reported at once,
+    `before_retry(trial)` runs, and it is restarted (up to _START_RETRIES times);
+    after that the remaining members are stopped and the generation fails.
+    names: how the log names each member (default "member N").
     """
+    name = lambda member: (names or {}).get(member, f"member {member}")
     pending: deque[tuple[int, Path, int]] = deque((member, trial, 1) for member, trial in trials)
     running: dict[int, tuple[subprocess.Popen, Path, int, Any, float]] = {}
     last_start = -math.inf
@@ -235,32 +245,30 @@ def _train_parallel(
                 log.close()
                 del running[member]
                 if code == 0:
-                    print(f"{label} member {member} finished (log: {trial / 'train.log'})", flush=True)
+                    print(f"{label} {name(member)} finished (log: {trial / 'train.log'})", flush=True)
                     continue
                 failed = trial / f"train_failed_{attempt}.log"
                 (trial / "train.log").replace(failed)
                 print(
-                    f"{label} member {member} FAILED on attempt {attempt}: {_exit_reason(code)}. "
+                    f"{label} {name(member)} FAILED on attempt {attempt}: {_exit_reason(code)}. "
                     f"Last lines of {failed}:\n{_log_tail(failed)}",
                     flush=True,
                 )
                 if attempt > _START_RETRIES:
-                    raise RuntimeError(f"{label} member {member} failed {attempt} times. See {failed}")
-                # Start over from the parent checkpoint.
-                shutil.rmtree(trial / "runs", ignore_errors=True)
-                (trial / "agents.msgpack").unlink(missing_ok=True)
+                    raise RuntimeError(f"{label} {name(member)} failed {attempt} times. See {failed}")
+                before_retry(trial)
                 pending.appendleft((member, trial, attempt + 1))
-                print(f"{label} member {member} will be restarted when there is room.", flush=True)
+                print(f"{label} {name(member)} will be restarted when there is room.", flush=True)
 
             if pending and len(running) < concurrent and time.monotonic() - last_start >= _START_INTERVAL_S:
                 reason = room()
                 if reason is not None and running:
                     if reason != waiting_reason:
-                        print(f"{label}: waiting to start member {pending[0][0]}: {reason}", flush=True)
+                        print(f"{label}: waiting to start {name(pending[0][0])}: {reason}", flush=True)
                     waiting_reason = reason
                 else:
                     if reason is not None:
-                        print(f"{label}: starting member {pending[0][0]} anyway (none of this run's members "
+                        print(f"{label}: starting {name(pending[0][0])} anyway (none of this run's members "
                               f"is running, so waiting cannot help): {reason}", flush=True)
                     waiting_reason = None
                     member, trial, attempt = pending.popleft()
@@ -272,7 +280,7 @@ def _train_parallel(
                     last_start = time.monotonic()
                     running[member] = (process, trial, attempt, log, last_start)
                     retry = f" (attempt {attempt})" if attempt > 1 else ""
-                    print(f"{label} member {member} started{retry}, pid {process.pid}, "
+                    print(f"{label} {name(member)} started{retry}, pid {process.pid}, "
                           f"{len(running)} running", flush=True)
             time.sleep(_POLL_S)
     finally:
@@ -289,7 +297,47 @@ def _train_parallel(
 
 ##
 
-def train_population(
+# run_config["population based training"]: {"apply": bool, <setting>: value, ...}.
+PBT_KEY = "population based training"
+_PBT_SETTINGS = {
+    "members": 4, "generations": 4, "epochs per generation": 50, "search seed": 123,
+    "parallel members": 1, "member memory gib": 9.0, "member gpu memory gib": 3.5, "resume": None,
+}
+
+
+def population_settings(run_config: Mapping[str, Any]) -> dict[str, Any]:
+    """The run config's PBT block with defaults filled in; unknown keys raise."""
+    block = run_config.get(PBT_KEY) or {}
+    if not isinstance(block, Mapping):
+        raise ValueError(f"run_config[{PBT_KEY!r}] must be a mapping.")
+    unknown = set(block) - set(_PBT_SETTINGS) - {"apply"}
+    if unknown:
+        raise ValueError(f"run_config[{PBT_KEY!r}]: unknown keys {sorted(unknown)}; known: apply, {', '.join(_PBT_SETTINGS)}.")
+    return {"apply": False, **_PBT_SETTINGS, **block}
+
+
+def train_population(run_config: dict[str, Any]) -> Path:
+    """Population search with the settings in run_config["population based training"].
+
+    Keys (defaults in _PBT_SETTINGS): members, generations, epochs per
+    generation, search seed, parallel members, member memory gib, member gpu
+    memory gib, resume. See _train_population.
+    """
+    settings = population_settings(run_config)
+    return _train_population(
+        run_config,
+        members=settings["members"],
+        generations=settings["generations"],
+        epochs_per_generation=settings["epochs per generation"],
+        search_seed=settings["search seed"],
+        parallel_members=settings["parallel members"],
+        member_memory_gib=settings["member memory gib"],
+        member_gpu_memory_gib=settings["member gpu memory gib"],
+        resume=settings["resume"],
+    )
+
+
+def _train_population(
     run_config: dict[str, Any],
     *,
     members: int = 4,
@@ -400,7 +448,7 @@ def train_population(
     fixed_values = {
         **flatten("run", run_config, skip=(
             "print dictionary", "checkpoint dictionary", "test dictionary", "best response",
-            "checkpoint", "pbt snapshot", "epochs",
+            "checkpoint", "pbt snapshot", "epochs", PBT_KEY, "population training",
         )),
         **{
             key: value
@@ -517,6 +565,7 @@ def train_population(
 
             config = {
                 **run_config,
+                PBT_KEY: {"apply": False},   # a member is one normal training run
                 "checkpoint": checkpoints[member],
                 "epochs": epoch,
                 "pbt snapshot": str(trial / "agents.msgpack"),
