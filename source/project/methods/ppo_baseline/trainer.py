@@ -462,6 +462,8 @@ class PPOTrainer:
         key = self.rng if rng_update is None else rng_update
         # Epochs collected so far (restored with the rollout state, so it continues
         # across checkpoints and population generations): anneals the magnet weights.
+        if self.rollout_state is None:
+            raise RuntimeError("Call setup() before updating agents.")
         epoch = int(jax.device_get(self.rollout_state["training_epochs_completed"]))
         updated, metrics, key = self._update(train_states, batch, key, epoch=epoch)
         self.train_states_action = updated["action"]

@@ -692,24 +692,25 @@ def make_update_agents(
             record = batch["action"][team]
             fraction = keep_fractions.get(team, 1.0)
             horizon = int(np.shape(record["value"])[0])
-            stream = (
+            # Stream the rollout in time slices (see time_chunk) unless filtering or verifying.
+            chunk = time_chunk if (
                 time_chunk is not None and fraction == 1.0
                 and not verify_action_probabilities and horizon > time_chunk
-            )
-            if stream:
-                if horizon % time_chunk:
+            ) else None
+            if chunk is not None:
+                if horizon % chunk:
                     raise ValueError("rollout steps must be a multiple of optimization step length.")
                 raw = _empty_update_stats()
                 actor_samples = value_samples = 0
                 for epoch in range(settings["epochs"]):
                     key, order_key = jax.random.split(key)
                     order = np.asarray(jax.device_get(
-                        jax.random.permutation(order_key, horizon // time_chunk)
+                        jax.random.permutation(order_key, horizon // chunk)
                     ))
-                    for chunk in order:
-                        start = int(chunk) * time_chunk
+                    for index in order:
+                        start = int(index) * chunk
                         dataset = _prepare_action_sequences(
-                            _action_subset(record, start, start + time_chunk),
+                            _action_subset(record, start, start + chunk),
                             settings["sequence_length"], settings["minibatch_sequences"],
                         )
                         if epoch == 0:
@@ -732,58 +733,58 @@ def make_update_agents(
                 stats["magnet_weight"] = jnp.asarray(magnets[team], dtype=jnp.float32)
                 metrics["action"][team] = stats
                 finite &= stats["finite"]
-            elif fraction < 1.0:
-                dataset = _prepare_filtered_actions(
-                    _action_subset(record), fraction, settings["minibatch_sequences"],
-                    keep_history=verify_action_probabilities, min_advantage=min_advantages.get(team, 0.0),
-                )
             else:
-                dataset = _prepare_action_sequences(
-                    _action_subset(record), settings["sequence_length"], settings["minibatch_sequences"],
-                    keep_history=verify_action_probabilities,
-                )
-            if not stream:
-                ## Check the old policy before applying any gradient.
-                probability_stats = {}
-                if verify_action_probabilities:
-                    maxima = np.zeros(3, dtype=np.float64)
-                    size = settings["minibatch_sequences"]
-                    for start in range(0, dataset["valid"].shape[0], size):
-                        minibatch = jax.tree.map(lambda value: value[start:start + size], dataset)
-                        errors = jax.device_get(_action_probability_diagnostics(
-                            action_states[team], minibatch, reconstructors.get(team),
-                        ))
-                        maxima = np.maximum(maxima, np.asarray(errors, dtype=np.float64))
-                    if not np.isfinite(maxima).all() or np.max(maxima[:2]) > 1e-2:
-                        raise RuntimeError(
-                            f"{team}: pre-update log-probability mismatch: "
-                            f"recorded history={maxima[0]:.6g}, replayed history={maxima[1]:.6g}, "
-                            f"history difference={maxima[2]:.6g}. No update was applied."
-                        )
-                    probability_stats = {
-                        "pre_update_direct_error": jnp.asarray(maxima[0], dtype=jnp.float32),
-                        "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
-                        "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
+                if fraction < 1.0:
+                    dataset = _prepare_filtered_actions(
+                        _action_subset(record), fraction, settings["minibatch_sequences"],
+                        keep_history=verify_action_probabilities, min_advantage=min_advantages.get(team, 0.0),
+                    )
+                else:
+                    dataset = _prepare_action_sequences(
+                        _action_subset(record), settings["sequence_length"], settings["minibatch_sequences"],
+                        keep_history=verify_action_probabilities,
+                    )
+                    ## Check the old policy before applying any gradient.
+                    probability_stats = {}
+                    if verify_action_probabilities:
+                        maxima = np.zeros(3, dtype=np.float64)
+                        size = settings["minibatch_sequences"]
+                        for start in range(0, dataset["valid"].shape[0], size):
+                            minibatch = jax.tree.map(lambda value: value[start:start + size], dataset)
+                            errors = jax.device_get(_action_probability_diagnostics(
+                                action_states[team], minibatch, reconstructors.get(team),
+                            ))
+                            maxima = np.maximum(maxima, np.asarray(errors, dtype=np.float64))
+                        if not np.isfinite(maxima).all() or np.max(maxima[:2]) > 1e-2:
+                            raise RuntimeError(
+                                f"{team}: pre-update log-probability mismatch: "
+                                f"recorded history={maxima[0]:.6g}, replayed history={maxima[1]:.6g}, "
+                                f"history difference={maxima[2]:.6g}. No update was applied."
+                            )
+                        probability_stats = {
+                            "pre_update_direct_error": jnp.asarray(maxima[0], dtype=jnp.float32),
+                            "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
+                            "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
+                        }
+                    state, key, raw = update_action[team](train_states["action"][team], dataset, key, magnets[team])
+                    stats = {
+                        **_finish_update_stats(raw), **probability_stats,
+                        "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
+                        "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
+                        "magnet_weight": jnp.asarray(magnets[team], dtype=jnp.float32),
                     }
-                state, key, raw = update_action[team](train_states["action"][team], dataset, key, magnets[team])
-                stats = {
-                    **_finish_update_stats(raw), **probability_stats,
-                    "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
-                    "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
-                    "magnet_weight": jnp.asarray(magnets[team], dtype=jnp.float32),
-                }
-                del dataset
-                action_states[team] = state
-                metrics["action"][team] = stats
-                finite &= stats["finite"]
+                    del dataset
+                    action_states[team] = state
+                    metrics["action"][team] = stats
+                    finite &= stats["finite"]
             ## Deployment update
             if update_deployment:
-                dataset, game_count = _prepare_deployment_games(
+                deploy_dataset, game_count = _prepare_deployment_games(
                     batch["deployment"][team],
                     settings["deployment_minibatch_games"],
                 )
 
-                if dataset is None:
+                if deploy_dataset is None:
                     state = train_states["deploy"][team]
                     stats = _finish_update_stats(_empty_update_stats())
                 else:
@@ -794,7 +795,7 @@ def make_update_agents(
                     )
                     state, key, stats = update(
                         train_states["deploy"][team],
-                        dataset,
+                        deploy_dataset,
                         key,
                         deploy_magnets[team],
                     )

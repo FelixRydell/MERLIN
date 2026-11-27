@@ -562,6 +562,14 @@ def _train_population(
         print(f"Resuming at generation {start} (replayed generations 1-{start - 1}).", flush=True)
     print(f"Population results in {output}", flush=True)
 
+    # Each member process trains from the trial.yml in its own folder.
+    worker = (
+        "import yaml\n"
+        "from pathlib import Path\n"
+        "from source.project.training.train import train\n"
+        "train(yaml.safe_load(Path('trial.yml').read_text()))\n"
+    )
+
     for generation in range(start, generations + 1):
         epoch = initial_epoch + generation * epochs_per_generation
         trials = []
@@ -587,12 +595,6 @@ def _train_population(
                 },
             }
             (trial / "trial.yml").write_text(yaml.safe_dump(config), encoding="utf-8")
-            worker = (
-                "import yaml\n"
-                "from pathlib import Path\n"
-                "from source.project.training.train import train\n"
-                "train(yaml.safe_load(Path('trial.yml').read_text()))\n"
-            )
             trials.append((member, trial))
 
         ## Train the generation's members, up to `concurrent` at a time.
