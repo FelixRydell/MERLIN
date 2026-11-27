@@ -744,39 +744,39 @@ def make_update_agents(
                         _action_subset(record), settings["sequence_length"], settings["minibatch_sequences"],
                         keep_history=verify_action_probabilities,
                     )
-                    ## Check the old policy before applying any gradient.
-                    probability_stats = {}
-                    if verify_action_probabilities:
-                        maxima = np.zeros(3, dtype=np.float64)
-                        size = settings["minibatch_sequences"]
-                        for start in range(0, dataset["valid"].shape[0], size):
-                            minibatch = jax.tree.map(lambda value: value[start:start + size], dataset)
-                            errors = jax.device_get(_action_probability_diagnostics(
-                                action_states[team], minibatch, reconstructors.get(team),
-                            ))
-                            maxima = np.maximum(maxima, np.asarray(errors, dtype=np.float64))
-                        if not np.isfinite(maxima).all() or np.max(maxima[:2]) > 1e-2:
-                            raise RuntimeError(
-                                f"{team}: pre-update log-probability mismatch: "
-                                f"recorded history={maxima[0]:.6g}, replayed history={maxima[1]:.6g}, "
-                                f"history difference={maxima[2]:.6g}. No update was applied."
-                            )
-                        probability_stats = {
-                            "pre_update_direct_error": jnp.asarray(maxima[0], dtype=jnp.float32),
-                            "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
-                            "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
-                        }
-                    state, key, raw = update_action[team](train_states["action"][team], dataset, key, magnets[team])
-                    stats = {
-                        **_finish_update_stats(raw), **probability_stats,
-                        "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
-                        "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
-                        "magnet_weight": jnp.asarray(magnets[team], dtype=jnp.float32),
+                ## Check the old policy before applying any gradient.
+                probability_stats = {}
+                if verify_action_probabilities:
+                    maxima = np.zeros(3, dtype=np.float64)
+                    size = settings["minibatch_sequences"]
+                    for start in range(0, dataset["valid"].shape[0], size):
+                        minibatch = jax.tree.map(lambda value: value[start:start + size], dataset)
+                        errors = jax.device_get(_action_probability_diagnostics(
+                            action_states[team], minibatch, reconstructors.get(team),
+                        ))
+                        maxima = np.maximum(maxima, np.asarray(errors, dtype=np.float64))
+                    if not np.isfinite(maxima).all() or np.max(maxima[:2]) > 1e-2:
+                        raise RuntimeError(
+                            f"{team}: pre-update log-probability mismatch: "
+                            f"recorded history={maxima[0]:.6g}, replayed history={maxima[1]:.6g}, "
+                            f"history difference={maxima[2]:.6g}. No update was applied."
+                        )
+                    probability_stats = {
+                        "pre_update_direct_error": jnp.asarray(maxima[0], dtype=jnp.float32),
+                        "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
+                        "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
                     }
-                    del dataset
-                    action_states[team] = state
-                    metrics["action"][team] = stats
-                    finite &= stats["finite"]
+                state, key, raw = update_action[team](train_states["action"][team], dataset, key, magnets[team])
+                stats = {
+                    **_finish_update_stats(raw), **probability_stats,
+                    "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
+                    "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
+                    "magnet_weight": jnp.asarray(magnets[team], dtype=jnp.float32),
+                }
+                del dataset
+                action_states[team] = state
+                metrics["action"][team] = stats
+                finite &= stats["finite"]
             ## Deployment update
             if update_deployment:
                 deploy_dataset, game_count = _prepare_deployment_games(
@@ -808,6 +808,9 @@ def make_update_agents(
                     "games": jnp.array(game_count, dtype=jnp.int32),
                 }
                 finite &= stats["finite"]
+        missing = [team for team in teams if team not in metrics["action"]]
+        if missing:
+            raise RuntimeError(f"No action-policy update was made for {missing}; trainer states were not replaced.")
         if not bool(jax.device_get(finite)):
             raise FloatingPointError("Non-finite PPO loss, gradient or parameter; trainer states were not replaced.")
         return {"action": action_states, "deploy": deployment_states}, metrics, key

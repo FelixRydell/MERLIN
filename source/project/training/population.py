@@ -170,10 +170,8 @@ def _parallel_gpu_env(member_gpu_memory_gib: float) -> dict[str, str]:
 
 ##
 
-# A started member compiles and grows its GPU/RAM use for a few minutes; until then the
-# free memory that nvidia-smi and /proc/meminfo report still includes what it will take.
-_WARMUP_S = 300.0
 _START_INTERVAL_S = 20.0     # spread the start-up (compile) load
+_WAIT_NOTE_S = 60.0          # repeat "waiting to start" at most this often
 _START_RETRIES = 2           # a member that fails is restarted this many times
 _POLL_S = 2.0
 
@@ -209,8 +207,11 @@ def _train_parallel(
 ) -> None:
     """Train members as separate processes, at most `concurrent` at a time.
 
-    A member is started only when the GPU and RAM have room for it on top of the
-    members still warming up. A member that fails is reported at once,
+    `concurrent` (see _concurrent_members) already keeps every running member's
+    RAM and GPU share within the machine. On top of that, a member starts only
+    when RAM and GPU memory for one member are free right now (memory used by
+    other programs) and at least _START_INTERVAL_S after the previous start. A
+    member that fails is reported at once,
     `before_retry(trial)` runs, and it is restarted (up to _START_RETRIES times);
     after that the remaining members are stopped and the generation fails.
     names: how the log names each member (default "member N").
@@ -219,20 +220,17 @@ def _train_parallel(
     pending: deque[tuple[int, Path, int]] = deque((member, trial, 1) for member, trial in trials)
     running: dict[int, tuple[subprocess.Popen, Path, int, Any, float]] = {}
     last_start = -math.inf
-    waiting_reason = None
+    last_note = -math.inf
     env = {**os.environ, "PYTHONUNBUFFERED": "1", **extra_env}
 
     def room() -> str | None:
         """None if one more member fits now, else why not."""
-        now = time.monotonic()
-        warming = sum(1 for *_, started in running.values() if now - started < _WARMUP_S)
-        need = 1 + warming
         free_ram = _available_memory_gib()
-        if free_ram is not None and member_memory_gib > 0 and free_ram < need * member_memory_gib:
-            return f"{free_ram:.1f} GiB RAM free, {need} x {member_memory_gib:g} GiB needed"
+        if free_ram is not None and member_memory_gib > 0 and free_ram < member_memory_gib:
+            return f"{free_ram:.1f} GiB RAM free, {member_memory_gib:g} GiB needed"
         free_gpu = _gpu_query_gib("memory.free")
-        if free_gpu is not None and member_gpu_gib > 0 and free_gpu < need * member_gpu_gib:
-            return f"{free_gpu:.1f} GiB GPU memory free, {need} x {member_gpu_gib:g} GiB needed"
+        if free_gpu is not None and member_gpu_gib > 0 and free_gpu < member_gpu_gib:
+            return f"{free_gpu:.1f} GiB GPU memory free, {member_gpu_gib:g} GiB needed"
         return None
 
     try:
@@ -262,14 +260,14 @@ def _train_parallel(
             if pending and len(running) < concurrent and time.monotonic() - last_start >= _START_INTERVAL_S:
                 reason = room()
                 if reason is not None and running:
-                    if reason != waiting_reason:
+                    if time.monotonic() - last_note >= _WAIT_NOTE_S:
                         print(f"{label}: waiting to start {name(pending[0][0])}: {reason}", flush=True)
-                    waiting_reason = reason
+                        last_note = time.monotonic()
                 else:
                     if reason is not None:
                         print(f"{label}: starting {name(pending[0][0])} anyway (none of this run's members "
                               f"is running, so waiting cannot help): {reason}", flush=True)
-                    waiting_reason = None
+                    last_note = -math.inf
                     member, trial, attempt = pending.popleft()
                     log = (trial / "train.log").open("w", encoding="utf-8")
                     process = subprocess.Popen(

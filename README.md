@@ -203,9 +203,11 @@ scratch outside it, so `nvidia-smi` shows about cap + 0.4–1.3 GiB per member. 
 `"member gpu memory gib": 5` on a 24 GB GPU, 3 members run at a time (3 × ~6.3 GiB ≈ 19 GiB); 4 at a time
 needs a cap of at most 4.
 
-Members start one at a time, at least 20 s apart. A member starts only when `nvidia-smi` and
-`/proc/meminfo` show room for it, plus room for the members started in the last 5 minutes, which are
-still compiling and growing. If a member fails (for example a CUDA out-of-memory error, or SIGKILL
+Members start one at a time, at least 20 s apart. The cap on parallel members, set at the start
+of each generation, keeps every running member's share within the machine. On top of that, a member
+starts only when `nvidia-smi` and `/proc/meminfo` show room for one member right now; this guards
+against memory used by other programs. While a member waits, the main log says why, at most once a
+minute. If a member fails (for example a CUDA out-of-memory error, or SIGKILL
 from the Linux/WSL out-of-memory killer), the main log prints the failure and the end of its log at
 once. That log is kept as `train_failed_N.log`. The member is restarted from its parent checkpoint
 when there is room, up to 2 times. After that the other members are stopped and the generation
