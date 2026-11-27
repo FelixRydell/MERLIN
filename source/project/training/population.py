@@ -8,9 +8,11 @@ import math
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -109,16 +111,20 @@ def _available_memory_gib() -> float | None:
 
 ##
 
-def _gpu_memory_gib() -> float | None:
-    """Total memory of GPU 0 from nvidia-smi (the coordinator never imports JAX); None if unknown."""
+def _gpu_query_gib(field: str) -> float | None:
+    """A memory field of GPU 0 from nvidia-smi (the coordinator never imports JAX); None if unknown."""
     try:
         output = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            ["nvidia-smi", f"--query-gpu={field}", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=30, check=True,
         ).stdout
         return float(output.split()[0]) / 1024
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
+
+
+def _gpu_memory_gib() -> float | None:
+    return _gpu_query_gib("memory.total")
 
 ##
 
@@ -164,6 +170,125 @@ def _parallel_gpu_env(member_gpu_memory_gib: float) -> dict[str, str]:
 
 ##
 
+# A started member compiles and grows its GPU/RAM use for a few minutes; until then the
+# free memory that nvidia-smi and /proc/meminfo report still includes what it will take.
+_WARMUP_S = 300.0
+_START_INTERVAL_S = 20.0     # spread the start-up (compile) load
+_START_RETRIES = 2           # a member that fails is restarted this many times
+_POLL_S = 2.0
+
+
+def _log_tail(path: Path, lines: int = 25) -> str:
+    try:
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return "(no log)"
+
+
+def _exit_reason(code: int) -> str:
+    if code >= 0:
+        return f"exit code {code}"
+    try:
+        name = signal.Signals(-code).name
+    except ValueError:
+        name = f"signal {-code}"
+    hint = " (often the Linux/WSL out-of-memory killer: too little RAM)" if -code == signal.SIGKILL else ""
+    return f"killed by {name}{hint}"
+
+
+def _train_parallel(
+    trials: list[tuple[int, Path]], *, command: list[str], concurrent: int, extra_env: dict[str, str],
+    member_memory_gib: float, member_gpu_gib: float, label: str,
+) -> None:
+    """Train members as separate processes, at most `concurrent` at a time.
+
+    A member is started only when the GPU and RAM have room for it on top of the
+    members still warming up. A member that fails is reported at once and
+    restarted from scratch (up to _START_RETRIES times); after that the
+    remaining members are stopped and the generation fails.
+    """
+    pending: deque[tuple[int, Path, int]] = deque((member, trial, 1) for member, trial in trials)
+    running: dict[int, tuple[subprocess.Popen, Path, int, Any, float]] = {}
+    last_start = -math.inf
+    waiting_reason = None
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", **extra_env}
+
+    def room() -> str | None:
+        """None if one more member fits now, else why not."""
+        now = time.monotonic()
+        warming = sum(1 for *_, started in running.values() if now - started < _WARMUP_S)
+        need = 1 + warming
+        free_ram = _available_memory_gib()
+        if free_ram is not None and member_memory_gib > 0 and free_ram < need * member_memory_gib:
+            return f"{free_ram:.1f} GiB RAM free, {need} x {member_memory_gib:g} GiB needed"
+        free_gpu = _gpu_query_gib("memory.free")
+        if free_gpu is not None and member_gpu_gib > 0 and free_gpu < need * member_gpu_gib:
+            return f"{free_gpu:.1f} GiB GPU memory free, {need} x {member_gpu_gib:g} GiB needed"
+        return None
+
+    try:
+        while pending or running:
+            for member, (process, trial, attempt, log, _) in list(running.items()):
+                code = process.poll()
+                if code is None:
+                    continue
+                log.close()
+                del running[member]
+                if code == 0:
+                    print(f"{label} member {member} finished (log: {trial / 'train.log'})", flush=True)
+                    continue
+                failed = trial / f"train_failed_{attempt}.log"
+                (trial / "train.log").replace(failed)
+                print(
+                    f"{label} member {member} FAILED on attempt {attempt}: {_exit_reason(code)}. "
+                    f"Last lines of {failed}:\n{_log_tail(failed)}",
+                    flush=True,
+                )
+                if attempt > _START_RETRIES:
+                    raise RuntimeError(f"{label} member {member} failed {attempt} times. See {failed}")
+                # Start over from the parent checkpoint.
+                shutil.rmtree(trial / "runs", ignore_errors=True)
+                (trial / "agents.msgpack").unlink(missing_ok=True)
+                pending.appendleft((member, trial, attempt + 1))
+                print(f"{label} member {member} will be restarted when there is room.", flush=True)
+
+            if pending and len(running) < concurrent and time.monotonic() - last_start >= _START_INTERVAL_S:
+                reason = room()
+                if reason is not None and running:
+                    if reason != waiting_reason:
+                        print(f"{label}: waiting to start member {pending[0][0]}: {reason}", flush=True)
+                    waiting_reason = reason
+                else:
+                    if reason is not None:
+                        print(f"{label}: starting member {pending[0][0]} anyway (none of this run's members "
+                              f"is running, so waiting cannot help): {reason}", flush=True)
+                    waiting_reason = None
+                    member, trial, attempt = pending.popleft()
+                    log = (trial / "train.log").open("w", encoding="utf-8")
+                    process = subprocess.Popen(
+                        command, cwd=trial, env={**env, "PYTHONPATH": str(trial)},
+                        stdout=log, stderr=subprocess.STDOUT,
+                    )
+                    last_start = time.monotonic()
+                    running[member] = (process, trial, attempt, log, last_start)
+                    retry = f" (attempt {attempt})" if attempt > 1 else ""
+                    print(f"{label} member {member} started{retry}, pid {process.pid}, "
+                          f"{len(running)} running", flush=True)
+            time.sleep(_POLL_S)
+    finally:
+        # On failure or Ctrl+C, do not leave members running on the GPU.
+        for process, _, _, log, _ in running.values():
+            process.terminate()
+        for process, _, _, log, _ in running.values():
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            log.close()
+
+##
+
 def train_population(
     run_config: dict[str, Any],
     *,
@@ -194,7 +319,9 @@ def train_population(
     the concurrency is capped by available RAM (`member_memory_gib` each)
     and GPU memory. Each parallel member's JAX allocator is capped at
     `member_gpu_memory_gib` (XLA_PYTHON_CLIENT_MEM_FRACTION), so members that
-    start later in a generation still find GPU memory.
+    start later in a generation still find GPU memory. Parallel members start
+    staggered, only when the GPU and RAM have room, and a failed member is
+    restarted (see _train_parallel).
     Selection after each generation uses CROSS-PLAY plus fixed anchors, run by
     population_eval.py in a separate process:
       * every member's BLUE vs every other member's RED (and vice versa);
@@ -413,27 +540,20 @@ def train_population(
         concurrent = _concurrent_members(parallel, members, member_memory, member_gpu_memory_gib)
         extra_env = _parallel_gpu_env(member_gpu_memory_gib) if concurrent > 1 else {}
 
-        def run_trial(member: int, trial: Path) -> None:
+        for member, _ in trials:
             print(f"Generation {generation} member {member} epoch {epoch}: {settings[member]}", flush=True)
-            _run_logged(
-                [sys.executable, "-c", worker], cwd=trial, pythonpath=trial, log_path=trial / "train.log",
-                echo=concurrent == 1, extra_env=extra_env,
-            )
-            if concurrent > 1:
-                print(f"Generation {generation} member {member} finished (log: {trial / 'train.log'})", flush=True)
-
         if concurrent == 1:
             for member, trial in trials:
-                run_trial(member, trial)
+                _run_logged(
+                    [sys.executable, "-c", worker], cwd=trial, pythonpath=trial, log_path=trial / "train.log",
+                )
         else:
-            with ThreadPoolExecutor(max_workers=concurrent) as pool:
-                futures = [pool.submit(run_trial, member, trial) for member, trial in trials]
-                for future in as_completed(futures):
-                    error = future.exception()
-                    if error is not None:
-                        for pending in futures:
-                            pending.cancel()   # running trials finish; queued ones never start
-                        raise error
+            _train_parallel(
+                trials, command=[sys.executable, "-c", worker], concurrent=concurrent, extra_env=extra_env,
+                member_memory_gib=member_memory,
+                member_gpu_gib=member_gpu_memory_gib + _GPU_CONTEXT_GIB if member_gpu_memory_gib > 0 else 0,
+                label=f"Generation {generation}",
+            )
 
         results = []
         for member, trial in trials:

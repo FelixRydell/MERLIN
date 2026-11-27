@@ -185,6 +185,19 @@ fragmentation needs headroom: a 2.5 GiB cap ran out of memory in the update. JAX
 allocator avoids fragmentation, but it made the update 3–4× slower. `member_gpu_memory_gib=0`
 removes the cap.
 
+The cap covers only JAX's array pool. A member also holds a CUDA context, cuBLAS/cuDNN and compiler
+scratch outside it, so `nvidia-smi` shows about cap + 0.4–1.3 GiB per member. With
+`member_gpu_memory_gib=5` on a 24 GB GPU, 3 members run at a time (3 × ~6.3 GiB ≈ 19 GiB); 4 at a time
+needs a cap of at most 4.
+
+Members start one at a time, at least 20 s apart. A member starts only when `nvidia-smi` and
+`/proc/meminfo` show room for it, plus room for the members started in the last 5 minutes, which are
+still compiling and growing. If a member fails (for example a CUDA out-of-memory error, or SIGKILL
+from the Linux/WSL out-of-memory killer), the main log prints the failure and the end of its log at
+once. That log is kept as `train_failed_N.log`. The member is restarted from its parent checkpoint
+when there is room, up to 2 times. After that the other members are stopped and the generation
+fails, so `resume=` can continue the run.
+
 In parallel mode, member output goes only to `generation_*/member_*/train.log`; the main log gets
 a start and a finish line per member. The memory line in each `train.log` covers that member's
 process only.
