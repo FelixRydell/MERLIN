@@ -41,11 +41,11 @@ def main() -> None:
         ## configs/agents.yml
         "BLUE full info": False,
         "RED full info": False,
-        "batch size": 64,
+        "batch size": 32,
         # Decisions per environment collected before an update.
         "rollout steps": 256, # Full: 1440
         "optimization step length": 128,
-        "epochs": 10000,
+        "epochs": 4000,
         "reuse": 4,
 
         # Weight averaging (Ataraxos-style EMA, any method): after each epoch,
@@ -63,7 +63,7 @@ def main() -> None:
 
         "population based training": {
             "apply": True,               # False = one normal training run
-            "members": 4,
+            "members": 8,
             "generations": 10,
             "epochs per generation": 50, # Replaces "epochs" above.
             "search seed": 123,
@@ -73,8 +73,7 @@ def main() -> None:
             # 3.5 fits 2 on a 12 GB GPU; on a 24 GB GPU 5 fits 3 and <= 4 fits 4).
             # See the README.
             "parallel members": 4,
-            "member memory gib": 9.0,
-            "member gpu memory gib": 3.5,
+            "member gpu memory gib": 4.5,
             # Continue a crashed search: its folder relative to runs/pbt, e.g.
             # "y26_w48/03_Thursday/000" (None = new search). Finished generations
             # are replayed, not retrained; keep every other setting and the
