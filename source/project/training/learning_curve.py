@@ -36,23 +36,39 @@ TEAMS = ("BLUE", "RED")
 
 ##
 
+def _method_folder(run_config: Mapping[str, Any]) -> str:
+    blue, red = run_config.get("BLUE method", "ppo_baseline"), run_config.get("RED method", "ppo_baseline")
+    return blue if blue == red else f"blue_{blue}__red_{red}"
+
+##
+
 def _resolve_runs(run: str | Path | Sequence[str | Path] | None, root: Path) -> list[Path]:
-    """Run folders, relative to runs/ppo_baseline or absolute; "latest" (or None) = the run with the newest checkpoint."""
-    base = root / "runs" / "ppo_baseline"
+    """Training run folders; "latest" (or None) = the run with the newest checkpoint.
+
+    A relative path counts from runs/ppo_baseline, runs/ataraxos (or the folder of
+    another method pairing) or runs/, e.g. "y26_w48/03_Thursday/005" or
+    "ataraxos/y26_w48/03_Thursday/005"; an absolute path also works.
+    """
+    runs = root / "runs"
     if run is None or (isinstance(run, str) and run.strip().lower() == "latest"):
-        candidates = [path for path in base.glob("*/*/*/epoch_*/checkpoint") if path.is_dir()]
+        # runs/<method>/yYY_wWW/NN_Day/NNN/epoch_N: not population members or response jobs.
+        candidates = [path for path in runs.glob("*/*/*/*/epoch_*/checkpoint")
+                      if path.is_dir() and path.parents[4].name != "pbt"]
         if not candidates:
-            raise FileNotFoundError(f"No checkpoints found under {base}.")
+            raise FileNotFoundError(f"No checkpoints found under {runs}.")
         return [max(candidates, key=lambda path: path.stat().st_mtime_ns).parents[1]]
     folders = []
     for item in ([run] if isinstance(run, (str, Path)) else run):
         requested = Path(item).expanduser()
-        folder = (requested if requested.is_absolute() else base / requested).resolve()
-        if not folder.is_dir() and requested.is_dir():
-            folder = requested.resolve()
-        if not (folder / "run_config.yml").is_file():
-            raise FileNotFoundError(f"{folder} is not a training run folder (no run_config.yml).")
-        folders.append(folder)
+        options = [requested] if requested.is_absolute() else [
+            runs / "ppo_baseline" / requested, runs / "ataraxos" / requested, runs / requested, requested,
+        ]
+        found = [option.resolve() for option in options if (option / "run_config.yml").is_file()]
+        if not found:
+            raise FileNotFoundError(f"{item}: no training run folder (with run_config.yml) at {[str(o) for o in options]}.")
+        if len(set(found)) > 1 and not requested.is_absolute():
+            raise ValueError(f"{item} matches several runs {sorted(set(map(str, found)))}; give the method folder too.")
+        folders.append(found[0])
     if not folders:
         raise ValueError("run: give at least one run folder.")
     return folders
@@ -170,6 +186,44 @@ def _write_curve_tex(path: Path, rows, settings, frozen_epochs, interval, run_di
 
 ##
 
+def setup_from_run(run_dir: Path, run_config: Mapping[str, Any]) -> dict[str, Any]:
+    """Agent templates and callbacks of a run's methods, from the run's saved configs (no reward heuristics)."""
+    from source.project.training.train import _method_setup
+
+    blue, red = run_config.get("BLUE method", "ppo_baseline"), run_config.get("RED method", "ppo_baseline")
+    config = {**run_config, "batch size": 1}
+    create_environment, setup_blue = _method_setup(blue)
+    env = create_environment(config_dir=run_dir / "configs" / "environment")
+
+    def build(setup_agents, method):
+        return setup_agents(
+            env, config, None, jax.random.PRNGKey(0),
+            config_dir=run_dir / "configs" / "methods" / method, build_reward_heuristics=False,
+        )
+
+    setup = build(setup_blue, blue)
+    if red != blue:
+        other = build(_method_setup(red)[1], red)
+        setup = dict(setup)
+        for key in ("train_states_deploy", "train_states_action"):
+            setup[key] = {"BLUE": setup[key]["BLUE"], "RED": other[key]["RED"]}
+        for key in ("get_obs_R", "get_dummy_hist_R", "infer_sample_dep_R", "infer_evaluate_dep_R"):
+            setup[key] = other[key]
+    return {**setup, "env": env}
+
+##
+
+def use_weight_average(config: Mapping[str, Any], run_config: Mapping[str, Any]) -> bool:
+    """config "weights": "average", "current" or "auto" (= the run's weight averaging/evaluate)."""
+    choice = str(config.get("weights", "auto")).lower()
+    if choice not in ("auto", "average", "current"):
+        raise ValueError('weights must be "auto", "average" or "current".')
+    if choice == "auto":
+        return bool((run_config.get("weight averaging") or {}).get("evaluate", False))
+    return choice == "average"
+
+##
+
 def evaluation_settings(config: Mapping[str, Any], run_config: Mapping[str, Any]) -> dict[str, Any]:
     """Match settings: config keys first, then the run's "evaluation" settings."""
     evaluation = run_config.get("evaluation", {})
@@ -191,16 +245,12 @@ class MatchEvaluator:
     """
 
     def __init__(self, run_dir: Path, run_config: Mapping[str, Any], settings: Mapping[str, Any]):
-        from source.project.methods.ppo_baseline.setup import create_environment, setup_agents
         from source.project.methods.ppo_baseline.rollout_adapter import make_ppo_rollout_callbacks
         from source.project.training.evaluation import make_evaluate_agents
 
         jax.config.update("jax_default_matmul_precision", "highest")
-        env = create_environment(config_dir=run_dir / "configs" / "environment")
-        setup = setup_agents(
-            env, {**run_config, "batch size": 1}, None, jax.random.PRNGKey(0),
-            config_dir=run_dir / "configs" / "methods" / "ppo_baseline", build_reward_heuristics=False,
-        )
+        setup = setup_from_run(run_dir, run_config)
+        env = setup["env"]
         self.templates = {"action": setup["train_states_action"], "deploy": setup["train_states_deploy"]}
         callbacks = make_ppo_rollout_callbacks(env, setup["get_obs_B"], setup["get_obs_R"], top_p=settings["top p"])
         self._evaluate = make_evaluate_agents(
@@ -222,9 +272,18 @@ class MatchEvaluator:
             raise ValueError(f"{team} {kind} parameters in {where} do not match the run's saved architecture configs.")
         return serialization.from_state_dict(template, saved)
 
-    def checkpoint_agents(self, path: Path, *, epoch: int | None = None, initial: bool = False):
-        """Both teams' agents from an epoch_N/checkpoint; initial=True takes its stored epoch-0 agents."""
+    def checkpoint_agents(self, path: Path, *, epoch: int | None = None, initial: bool = False, average: bool = False):
+        """Both teams' agents from an epoch_N/checkpoint; initial=True takes its stored epoch-0 agents.
+
+        average=True takes the weight average saved next to it (ema_agents.msgpack).
+        """
         from source.project.training.checkpoints import restore_checkpoint
+
+        if average and not initial:
+            saved = Path(path).parent / "ema_agents.msgpack"
+            if not saved.is_file():
+                raise FileNotFoundError(f"{saved} is missing; the run did not use weight averaging/decay.")
+            return self.snapshot_agents(saved)
 
         checkpoint = restore_checkpoint(path, target=None)
         if epoch is not None and not initial and int(checkpoint["epoch"]) != epoch:
@@ -277,7 +336,10 @@ def learning_curve(config: Mapping[str, Any]) -> Path:
         raise ValueError("Use nonnegative epochs and a positive opponent interval.")
     opponent_epochs = list(range(0, last + 1, interval))
 
-    settings = {"runs": [str(folder) for folder in folders], **evaluation_settings(config, run_config)}
+    settings = {
+        "runs": [str(folder) for folder in folders], **evaluation_settings(config, run_config),
+        "weights": "average" if use_weight_average(config, run_config) else "current",
+    }
 
     ## Every agent needed must have a checkpoint; epoch 0 can also come from any checkpoint's initial agents.
     available = _checkpoints(folders)
@@ -330,7 +392,9 @@ def learning_curve(config: Mapping[str, Any]) -> Path:
         agents: dict[int, dict[str, dict[str, Any]]] = {}
         for epoch in sorted({e for pair in todo for e in pair}):
             if epoch in available:
-                agents[epoch] = evaluator.checkpoint_agents(available[epoch], epoch=epoch)
+                agents[epoch] = evaluator.checkpoint_agents(
+                    available[epoch], epoch=epoch, average=epoch > 0 and settings["weights"] == "average",
+                )
             else:  # epoch 0 of a run whose epoch_0 folder is gone
                 agents[epoch] = evaluator.checkpoint_agents(available[min(available)], initial=True)
         print(f"Loaded {len(agents)} checkpoints.", flush=True)

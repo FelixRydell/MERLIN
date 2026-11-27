@@ -28,6 +28,10 @@ target_kl: 0.03
 deployment_epochs: 4
 deployment_minibatch_games: 32
 
-# mmd
-# mmd: true
-# mmd_prox_coefficient: 1.0
+# Ataraxos-style regularization (see update.py and ataraxos/configs/ppo.yml);
+# 0 = off. They work for the PPO baseline too, e.g. to separate the effect of
+# the regularization from the Ataraxos architecture.
+data_kl_coefficient: 0.0
+magnet_coefficient: 0.0
+magnet_deploy_coefficient: 0.0
+magnet_exponent: 0.3

@@ -44,7 +44,9 @@ def run(spec: dict[str, Any]) -> dict[str, Any]:
     config = dict(spec["run_config"])
     trainer = PPOTrainer()
     # Same seed as fresh training, so these template parameters ARE the epoch-0 agents.
-    trainer.setup(_setup_match(config, "ppo_baseline", "ppo_baseline"))
+    trainer.setup(_setup_match(
+        config, config.get("BLUE method", "ppo_baseline"), config.get("RED method", "ppo_baseline"),
+    ))
     env = trainer.env
     initial = snapshot_agents(trainer)
 

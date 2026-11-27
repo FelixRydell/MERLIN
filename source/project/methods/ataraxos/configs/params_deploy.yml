@@ -1,0 +1,13 @@
+
+## configs/params_deploy.yml
+hidden_dims: [128, 128]
+embedding_dim: 16
+head_hidden_dim: 128
+value_hidden_dim: 128
+# Ataraxos: Transformer over the unit tokens (policies/deployment.py).
+transformer:
+  # 64 x 2 layers: 0.19M (BLUE) / 0.17M (RED) parameters; the PPO baseline's MLP has 0.15M / 0.11M.
+  model_dim: 64
+  num_heads: 4
+  num_layers: 2
+  compute_dtype: float32   # small network; float32 keeps sampling and replay log-probabilities identical

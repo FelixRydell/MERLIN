@@ -33,6 +33,7 @@ from source.project.methods.ppo_baseline.rollout_adapter import (
 from source.project.methods.ppo_baseline.advantages import make_compute_advantages
 from source.project.methods.ppo_baseline.update import (
     make_update_agents, team_entropy_coefficients, validate_target_kl,
+    REGULARIZATION_DEFAULTS, validate_regularization,
 )
 
 
@@ -98,6 +99,10 @@ def _merge_rollout_metrics(parts: list[dict[str, Any]]) -> dict[str, Any]:
         else:
             merged[name] = jax.tree.map(lambda *v: np.sum(v, axis=0), *values)
     return merged
+
+@jax.jit
+def _average(average: Any, current: Any, decay: jax.Array) -> Any:
+    return jax.tree.map(lambda old, new: decay * old + (1.0 - decay) * new, average, current)
 
 ############################################################################################################################
 ## Trainer
@@ -340,6 +345,10 @@ class PPOTrainer:
     def _setup_optimization(self, ataraxos_teams: tuple[str, ...] = ()) -> None:
         """Create advantage and update functions once during setup."""
         config_dir = Path(__file__).resolve().parent / "configs"
+        # Both teams ataraxos: its own ppo.yml (regularization) if present.
+        ataraxos_ppo = config_dir.parents[1] / "ataraxos" / "configs" / "ppo.yml"
+        if len(ataraxos_teams) == 2 and ataraxos_ppo.is_file():
+            config_dir = ataraxos_ppo.parent
         with (config_dir / "ppo.yml").open("r", encoding="utf-8") as file:
             loaded = yaml.safe_load(file)
         if not isinstance(loaded, Mapping):
@@ -353,11 +362,13 @@ class PPOTrainer:
             raise ValueError("ppo.yml epochs was replaced by the run config's 'reuse'.")
         settings.setdefault("epochs", self.config.get("reuse"))
         settings.setdefault("target_kl", None)
+        validate_regularization(settings)
         required = {
             "gamma", "gae_lambda", "clip_epsilon", "value_clip_epsilon",
             "value_coefficient", "entropy_coefficient", "normalize_advantages",
             "epochs", "sequence_length", "minibatch_sequences",
             "deployment_epochs", "deployment_minibatch_games", "target_kl",
+            *REGULARIZATION_DEFAULTS,
         }
         if set(settings) != required:
             raise ValueError(
@@ -396,7 +407,10 @@ class PPOTrainer:
             normalize_advantages=bool(self._ppo_settings["normalize_advantages"]),
         )
         get_observations = {"BLUE": self.get_obs_B, "RED": self.get_obs_R}
-        keep_fraction = self.config.get("ataraxos action keep fraction", 0.5)
+        # Ataraxos advantage filtering: train only on the decisions with the largest
+        # |advantage| (this fraction of them), and only if |advantage| >= the threshold.
+        keep_fraction = self.config.get("ataraxos action keep fraction", 0.25)
+        min_advantage = float(self.config.get("ataraxos advantage threshold", 0.01))
         # Run config "train teams": the teams whose action and deployment policies are
         # updated (default both). The others play with frozen parameters (best responses).
         train_teams = self.config.get("train teams", ["BLUE", "RED"])
@@ -410,6 +424,7 @@ class PPOTrainer:
                 for team in ataraxos_teams
             },
             action_keep_fractions={team: keep_fraction for team in ataraxos_teams},
+            action_min_advantages={team: min_advantage for team in ataraxos_teams},
             time_chunk=self.config.get("optimization step length"),
             target_kl=self._ppo_settings["target_kl"],
         )
@@ -445,10 +460,39 @@ class PPOTrainer:
         if train_states is None:
             train_states = {"action": self.train_states_action, "deploy": self.train_states_deploy}
         key = self.rng if rng_update is None else rng_update
-        updated, metrics, key = self._update(train_states, batch, key)
+        # Epochs collected so far (restored with the rollout state, so it continues
+        # across checkpoints and population generations): anneals the magnet weights.
+        epoch = int(jax.device_get(self.rollout_state["training_epochs_completed"]))
+        updated, metrics, key = self._update(train_states, batch, key, epoch=epoch)
         self.train_states_action = updated["action"]
         self.train_states_deploy = updated["deploy"]
         self.rng = key
+        self.update_weight_average()
         return updated, metrics
+
+    ##
+
+    def update_weight_average(self) -> None:
+        """Run config "weight averaging": {"decay": d}: ema <- d * ema + (1 - d) * params, once per epoch."""
+        decay = (self.config.get("weight averaging") or {}).get("decay")
+        if decay is None:
+            self.ema_agents = None
+            return
+        if isinstance(decay, bool) or not isinstance(decay, (int, float)) or not 0 <= decay < 1:
+            raise ValueError("weight averaging/decay must be null or a number in [0, 1).")
+        current = self.current_agents()
+        if getattr(self, "ema_agents", None) is None:
+            self.ema_agents = current
+        else:
+            self.ema_agents = _average(self.ema_agents, current, jnp.float32(decay))
+
+    ##
+
+    def current_agents(self) -> dict[str, Any]:
+        """{"action": {team: params}, "deploy": {team: params}} on the device."""
+        return {
+            "action": {team: state.params for team, state in self.train_states_action.items()},
+            "deploy": {team: state.params for team, state in self.train_states_deploy.items()},
+        }
 
 ############################################################################################################################

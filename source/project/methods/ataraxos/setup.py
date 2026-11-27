@@ -90,9 +90,12 @@ def _make_get_dummy_history(example: jax.Array) -> Callable[[int], jax.Array]:
 ## Construct the environment and initialize both teams
 #
 
-def create_environment() -> Merlin_Env:
+def create_environment(*, config_dir: Path | None = None) -> Merlin_Env:
     env = Merlin_Env()
-    env.setup()
+    if config_dir is None:
+        env.setup()
+    else:
+        env.setup(config_dir=config_dir)
     return env
 
 ##
@@ -102,13 +105,25 @@ def setup_agents(
     agents_config: Mapping[str, Any],
     checkpoint_path: str | Path | None,
     rng_env: jax.Array,
+    config_dir: Path | None = None,
+    *,
+    build_reward_heuristics: bool = True,
 ) -> dict[str, Any]:
-    """Build the agent state and callbacks expected by PPOTrainer."""
+    """Build the agent state and callbacks expected by PPOTrainer.
+
+    config_dir: the ataraxos configs (default: this method's configs folder). A
+    file missing there is read from the PPO baseline configs; for a run's saved
+    snapshot (configs/methods/ataraxos) that is configs/methods/ppo_baseline.
+    """
 
     ## Read method-specific policy and optimizer settings, with PPO defaults.
     method = Path(__file__).resolve().parent
-    config_dir = method / "configs"
-    baseline_config_dir = method.parent / "ppo_baseline" / "configs"
+    if config_dir is None:
+        config_dir = method / "configs"
+        baseline_config_dir = method.parent / "ppo_baseline" / "configs"
+    else:
+        config_dir = Path(config_dir)
+        baseline_config_dir = config_dir.parent / "ppo_baseline"
 
     ##
 
@@ -125,11 +140,14 @@ def setup_agents(
     opt_deploy = _make_optimizer(_load_config(config_path("opt_deploy.yml")))
 
     ## Match the reward implementation and annealing config used by PPOTrainer.
-    config_reward_heuristics = _load_config(baseline_config_dir / "reward_heuristics.yml")
     get_reward = make_get_reward(env)
-    get_reward_heuristics, initialize_heuristic_state = make_get_reward_heuristics(
-        env, config_reward_heuristics,
-    )
+    get_reward_heuristics = initialize_heuristic_state = None
+    if build_reward_heuristics:
+        get_reward_heuristics, initialize_heuristic_state = make_get_reward_heuristics(
+            env, _load_config(config_path("reward_heuristics.yml")),
+            blue_full_info=agents_config["BLUE full info"],
+            red_full_info=agents_config["RED full info"],
+        )
 
     get_obs_B = make_get_observations(env, "BLUE", full_info=agents_config["BLUE full info"])
     get_obs_R = make_get_observations(env, "RED", full_info=agents_config["RED full info"])

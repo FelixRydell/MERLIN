@@ -62,8 +62,7 @@ def _get_parameter(settings: dict[str, Any], key: str) -> Any:
 
 ##
 
-def _set_parameter(config_dir: Path, filename: str, key: str, value: float) -> None:
-    path = config_dir / filename
+def _set_parameter(path: Path, key: str, value: float) -> None:
     settings = yaml.safe_load(path.read_text(encoding="utf-8"))
     *parents, leaf = key.split(".")
     node = settings
@@ -381,14 +380,22 @@ def _train_population(
     """
     if members < 2 or generations < 1 or epochs_per_generation < 1:
         raise ValueError("Use at least two members and positive generation and epoch counts.")
-    if any(run_config.get(key, "ppo_baseline") != "ppo_baseline" for key in ("BLUE method", "RED method")):
-        raise ValueError("This search expects two PPO baseline agents.")
+    method = run_config.get("BLUE method", "ppo_baseline")
+    if method not in ("ppo_baseline", "ataraxos") or run_config.get("RED method", "ppo_baseline") != method:
+        raise ValueError("The population search expects both teams on ppo_baseline or both on ataraxos.")
     if run_config.get("checkpoint", "fresh") == "latest":
         raise ValueError("Use fresh or an explicit shared starting checkpoint for population training.")
 
     root = Path(__file__).resolve().parents[3]
     source = root / "source"
     configs = source / "project/methods/ppo_baseline/configs"
+    method_configs = source / "project/methods" / method / "configs"
+
+    def config_file(filename: str) -> Path:
+        """The method's config file, or the PPO baseline's where the method has none (as setup does)."""
+        own = method_configs / filename
+        return own if own.is_file() else configs / filename
+
     with (configs / "population.yml").open(encoding="utf-8") as file:
         population_config = yaml.safe_load(file) or {}
     if not isinstance(population_config, dict):
@@ -406,15 +413,18 @@ def _train_population(
     if isinstance(member_gpu_memory_gib, bool) or not isinstance(member_gpu_memory_gib, (int, float)) \
             or not math.isfinite(member_gpu_memory_gib) or member_gpu_memory_gib < 0:
         raise ValueError("member_gpu_memory_gib must be a nonnegative number (0 = no GPU cap).")
+    # Tuned settings -> config file. Ataraxos has no entropy bonus; its uniform-magnet
+    # coefficient plays that role, so it is tuned instead.
+    regularizer = "magnet_coefficient" if method == "ataraxos" else "entropy_coefficient"
     parameters = {
-        "learning_rate.BLUE": "opt_action.yml",
-        "learning_rate.RED": "opt_action.yml",
-        "entropy_coefficient.BLUE": "ppo.yml",
-        "entropy_coefficient.RED": "ppo.yml",
+        "learning_rate.BLUE": config_file("opt_action.yml"),
+        "learning_rate.RED": config_file("opt_action.yml"),
+        f"{regularizer}.BLUE": config_file("ppo.yml"),
+        f"{regularizer}.RED": config_file("ppo.yml"),
     }
     baseline = {
-        key: float(_get_parameter(yaml.safe_load((configs / filename).read_text()), key))
-        for key, filename in parameters.items()
+        key: float(_get_parameter(yaml.safe_load(path.read_text()), key))
+        for key, path in parameters.items()
     }
     if any(not math.isfinite(v) or v <= 0 for v in baseline.values()):
         raise ValueError("Multiplicative search requires positive finite starting parameters.")
@@ -443,8 +453,8 @@ def _train_population(
     # Fixed settings for the paper values file, read once so later edits to the
     # configs do not leak into this run's report. Tuned keys are reported under pbt.*.
     tuned: dict[str, set[str]] = {}
-    for key, filename in parameters.items():
-        tuned.setdefault(filename, set()).add(key.split(".")[0])
+    for key, path in parameters.items():
+        tuned.setdefault(path.name, set()).add(key.split(".")[0])
     fixed_values = {
         **flatten("run", run_config, skip=(
             "print dictionary", "checkpoint dictionary", "test dictionary", "best response",
@@ -453,9 +463,9 @@ def _train_population(
         **{
             key: value
             for filename in ("ppo.yml", "opt_action.yml", "opt_deploy.yml", "params_action.yml", "params_deploy.yml")
-            if (configs / filename).is_file()
+            if config_file(filename).is_file()
             for key, value in flatten(
-                filename.removesuffix(".yml"), yaml.safe_load((configs / filename).read_text()) or {},
+                filename.removesuffix(".yml"), yaml.safe_load(config_file(filename).read_text()) or {},
                 skip=tuple(tuned.get(filename, ())),
             ).items()
         },
@@ -560,8 +570,8 @@ def _train_population(
             trial.mkdir(parents=True)
             # Each subprocess resolves __file__ and relative YAML paths inside its own copy.
             shutil.copytree(source, trial / "source", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            for key, filename in parameters.items():
-                _set_parameter(trial / configs.relative_to(root), filename, key, settings[member][key])
+            for key, path in parameters.items():
+                _set_parameter(trial / path.relative_to(root), key, settings[member][key])
 
             config = {
                 **run_config,

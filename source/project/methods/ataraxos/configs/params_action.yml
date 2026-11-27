@@ -1,0 +1,39 @@
+# Shared architecture for BLUE and RED. Head sizes come from the environment.
+# Parameter storage, recurrent state and policy/value outputs remain float32.
+dtype: float32  # float32 or bfloat16 for encoder/hidden computations
+
+history_dim: 256
+
+# Board encoder
+cnn_channels: [32, 64, 64]
+cnn_kernel_size: [3, 3]
+cnn_strides: [1, 1]
+# Stride per layer (overrides cnn_strides): the board shrinks 24 -> 12 -> 6 before the
+# flatten, so the Dense to board_dim has 2304 x 256 weights instead of 36864 x 256
+# (9.4M). Action networks: 1.95M (BLUE) / 1.80M (RED) parameters instead of 10.8M / 10.7M.
+cnn_layer_strides: [1, 2, 2]
+cnn_padding: SAME
+board_dim: 256
+
+# Numeric features and fused observation/history encoding
+numeric_dims: [128]
+fusion_dims: [256]
+
+# Autoregressive action heads
+embedding_dim: 32
+head_hidden_dim: 128
+action_encoding_dim: 128
+
+# Value head
+value_hidden_dim: 128
+
+# Ataraxos: Transformer encoder over board patches, numeric features and the
+# last history_length decisions (policies/action.py, policies/encoder.py).
+transformer:
+  history_length: 8
+  patch_size: 4
+  # 160 x 4 layers: 1.95M (BLUE) / 1.77M (RED) parameters, the same size as the PPO baseline.
+  model_dim: 160
+  num_heads: 4
+  num_layers: 4
+  compute_dtype: bfloat16

@@ -146,7 +146,9 @@ def make_log_metrics(log_dir: str | Path, *, print_config: Mapping[str, Any]):
                     prefix = f"update/{kind}/{team}"
                     entries = []
                     for label, key in (("policy", "policy_loss"), ("value", "value_loss"),
-                                       ("entropy", "entropy"), ("KL", "approx_kl"), ("clip", "clip_fraction")):
+                                       ("entropy", "entropy"), ("KL", "approx_kl"), ("clip", "clip_fraction"),
+                                       ("magnet KL", "magnet_kl"), ("data KL", "data_kl"),
+                                       ("magnet weight", "magnet_weight")):
                         value = record.get(f"{prefix}/{key}")
                         if value is not None:
                             entries.append(f"{label}={value:.4g}")

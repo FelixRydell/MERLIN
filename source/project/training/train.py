@@ -136,6 +136,13 @@ def train(run_config: dict):
         trainer.rng = checkpoint["rng"]
         initial_agents = jax.device_get(checkpoint["initial_agents"])
         start_epoch = int(checkpoint["epoch"]) + 1
+        ## Weight average saved next to the checkpoint (if any); else it starts from these weights.
+        saved_average = Path(checkpoint_path).parent / "ema_agents.msgpack"
+        if (agents_config.get("weight averaging") or {}).get("decay") is not None and saved_average.is_file():
+            from flax import serialization
+            trainer.ema_agents = jax.device_put(serialization.from_bytes(
+                jax.device_get(trainer.current_agents()), saved_average.read_bytes(),
+            ))
     prior_agents = snapshot_agents(trainer)
     prior_epoch = start_epoch - 1
     log_metrics = make_log_metrics(log_dir=checkpoint_folder, print_config=flags)
@@ -153,6 +160,9 @@ def train(run_config: dict):
             rollout_state=trainer.rollout_state, rng=trainer.rng,
             initial_agents=initial_agents,
         )
+        if getattr(trainer, "ema_agents", None) is not None:
+            from flax import serialization
+            (path.parent / "ema_agents.msgpack").write_bytes(serialization.to_bytes(jax.device_get(trainer.ema_agents)))
         return path
 
     ## Initial metrics: configured rollout length; no optimizer updates.
@@ -213,9 +223,16 @@ def train(run_config: dict):
             prior_agents = snapshot_agents(trainer)
             prior_epoch = epoch
     ## Population search: hand the final agents to the cross-play evaluator.
+    # Run config "weight averaging": {"evaluate": true} hands over the averaged weights instead.
     if agents_config.get("pbt snapshot"):
         from flax import serialization
-        Path(agents_config["pbt snapshot"]).write_bytes(serialization.to_bytes(snapshot_agents(trainer)))
+        averaging = agents_config.get("weight averaging") or {}
+        agents = snapshot_agents(trainer)
+        if averaging.get("evaluate", False):
+            if getattr(trainer, "ema_agents", None) is None:
+                raise ValueError("weight averaging/evaluate needs weight averaging/decay.")
+            agents = jax.device_get(trainer.ema_agents)
+        Path(agents_config["pbt snapshot"]).write_bytes(serialization.to_bytes(agents))
     return {"deploy": trainer.train_states_deploy, "action": trainer.train_states_action}
 
 ############################################################################################################################

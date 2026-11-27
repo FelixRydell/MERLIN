@@ -1,0 +1,45 @@
+# Ataraxos PPO settings: the PPO baseline's, plus the Ataraxos regularization
+# (Sokota et al. 2025, App. D). Used when BOTH teams use the ataraxos method.
+# PPO settings. gamma must match rollout collection (shared by rollout and GAE).
+# Both gamma and gae_lambda are applied once per ROUND, never per decision:
+# inside a round the GAE trace is an undiscounted, un-decayed sum.
+gamma: 0.99
+gae_lambda: 0.95
+clip_epsilon: 0.2
+value_clip_epsilon: 0.2   # null disables value clipping
+value_coefficient: 0.5
+# Per team; used for that team's action AND deployment policies. Keep the
+# BLUE/RED mapping: the population search tunes each key (a single number
+# works for plain training only). BLUE was 0.01, but its entropy kept falling
+# (5.5 -> 4.3) while RED's at 0.02 rose, so both start at 0.02.
+entropy_coefficient:   # Ataraxos: no entropy bonus; the uniform magnet below replaces it
+  BLUE: 0.0
+  RED: 0.0
+normalize_advantages: true
+
+# Action minibatches contain whole contiguous recurrent sequences.
+# The number of passes over each rollout is the run config's "reuse".
+sequence_length: 16
+minibatch_sequences: 64
+# Stop the remaining action minibatches of an update once one minibatch's
+# estimated KL to the rollout policy exceeds this (null disables). Deployment
+# updates are not KL-stopped. The first run had KL 0.1-0.18 with no stop.
+target_kl: 0.03
+
+# Deployment minibatches contain completed games and all their placements.
+deployment_epochs: 4
+deployment_minibatch_games: 32
+
+# Ataraxos regularization (update.py). The paper's values: KL to the data
+# policy 0.1; magnet (uniform policy) KL 0.05 / iteration^0.3 for moves; setup
+# entropy temperature 0.1 / iteration^0.3 (here as a magnet KL on deployment).
+# An iteration is one epoch; annealing continues across checkpoints and
+# population generations. Per team, so the population search can tune them.
+data_kl_coefficient: 0.1
+magnet_coefficient:
+  BLUE: 0.05
+  RED: 0.05
+magnet_deploy_coefficient:
+  BLUE: 0.1
+  RED: 0.1
+magnet_exponent: 0.3

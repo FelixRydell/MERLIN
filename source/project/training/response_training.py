@@ -141,11 +141,13 @@ def best_response(config: Mapping[str, Any]) -> Path:
         if not (job / "source").is_dir():
             job.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source, job / "source.tmp", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            for saved, target in (
-                (origin / "configs" / "environment", job / "source.tmp/project/environment/configs"),
-                (origin / "configs" / "methods" / "ppo_baseline", job / "source.tmp/project/methods/ppo_baseline/configs"),
-            ):
-                shutil.rmtree(target)
+            pairs = [(origin / "configs" / "environment", job / "source.tmp/project/environment/configs")]
+            pairs += [
+                (saved, job / "source.tmp/project/methods" / saved.name / "configs")
+                for saved in sorted((origin / "configs" / "methods").iterdir()) if saved.is_dir()
+            ]
+            for saved, target in pairs:
+                shutil.rmtree(target, ignore_errors=True)
                 shutil.copytree(saved, target)
             (job / "source.tmp").rename(job / "source")
         latest = _latest_checkpoint(job)
@@ -156,6 +158,9 @@ def best_response(config: Mapping[str, Any]) -> Path:
             "train teams": [team],
             "population based training": {"apply": False},
             "pbt snapshot": str(job / "agents.msgpack"),
+            # The responder plays the opponent's current (not averaged) weights, so
+            # before and after are measured with current weights too.
+            "weight averaging": {"decay": None, "evaluate": False},
             "checkpoint dictionary": {"interval": interval},
             "test dictionary": {
                 "against initial": {"interval": 0}, "against prior": {"interval": 0},

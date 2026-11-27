@@ -249,6 +249,82 @@ Results go to `<run>/learning_curve/`:
   matches already in it, so an interrupted evaluation continues. The settings it ran with are in
   `settings.json`, and a rerun with other settings stops with an error.
 
+## Ataraxos method (`methods/ataraxos`)
+
+This method is inspired by Ataraxos, the Stratego agent of Sokota et al., "Superhuman AI for Stratego
+Using Self-Play Reinforcement Learning and Test-Time Search" (arXiv 2511.07312, App. D). Only its
+self-play training is implemented here. The belief network and test-time search are not.
+
+To use it, set `"BLUE method": "ataraxos"` and `"RED method": "ataraxos"` in `scripts/train_agents.py`,
+or pass `--blue ataraxos --red ataraxos`. Runs go to `runs/ataraxos/...`.
+
+**Training (shared with PPO, `ppo_baseline/update.py`):** clipped PPO, plus two Ataraxos terms. Both
+are configured in `ataraxos/configs/ppo.yml`, which is used when both teams are ataraxos.
+
+- `data_kl_coefficient` (0.1) × KL(π ‖ π_data). The paper writes an exact KL. Here it is sampled
+  from the recorded actions as r·log r − (r − 1), with r = π/π_data. Our policy chooses several
+  heads in a row, so the exact KL would need the old network along every head.
+- `magnet_coefficient` / epoch^`magnet_exponent` (0.05 / epoch^0.3) × KL(π ‖ uniform) on the action
+  policy. The magnet picks each head's choice uniformly among the legal ones, as the paper's magnet
+  picks a piece and then a move uniformly. Per head this is log(legal options) − entropy, so it acts
+  as an annealed entropy bonus, and `entropy_coefficient` is 0.
+- `magnet_deploy_coefficient` (0.1) does the same on the deployment policy. The paper instead adds
+  an entropy temperature of 0.1 / iteration^0.3 to the setup advantage and learns a
+  conditional-entropy output; that is not implemented.
+- The epoch for annealing is the training epoch saved with the rollout state. It continues across
+  checkpoints, resumed runs and population generations. The paper also decays the move learning
+  rate (0.5 / iteration^1.1, clipped); that is not implemented.
+
+All four keys exist in the PPO baseline's `ppo.yml` too, at 0 (off). The regularization can
+therefore be tested without the Transformer architecture.
+
+**Advantage filtering:** for ataraxos teams, each update trains only on the
+`ataraxos action keep fraction` (0.25) of decisions with the largest |raw advantage|. It also skips
+any decision with |advantage| < `ataraxos advantage threshold` (0.01). The paper uses the same two
+rules and reports a 2.5× faster iteration.
+
+**Weight averaging (any method):** run config `"weight averaging": {"decay": 0.9, "evaluate": True}`.
+
+- After every epoch, average ← decay × average + (1 − decay) × weights, for both teams' action and
+  deployment policies.
+- The average is saved as `epoch_N/ema_agents.msgpack` next to each checkpoint, and restored on resume.
+- The paper averages with 0.999 per gradient step over millions of steps. We take far fewer steps,
+  so the average is per epoch; 0.9 covers about the last 10 epochs.
+- With `evaluate: True`:
+  - the population search's cross-play uses the averaged weights;
+  - the learning curve does too (its `"weights": "auto"`; `"average"` or `"current"` force a choice).
+- The best-response runs always use current weights, since the responder trains against them.
+- The in-training tests (against initial and prior agents, and the best response) also use current
+  weights.
+
+**Networks:**
+
+- Action policy: a Transformer over board patches, numeric features and the last `history_length`
+  decisions (`policies/action.py`, `policies/encoder.py`).
+- Deployment policy: a Transformer over one token per unit (`policies/deployment.py`). Each token
+  holds the unit's identity, whether it is placed, its placement, and a marker for the unit placed
+  next. It reuses the baseline's autoregressive placement heads and value head.
+- The settings are in the `transformer` sections of `ataraxos/configs/params_action.yml` and
+  `params_deploy.yml`. The deployment network runs in float32, so sampling and replay
+  log-probabilities match.
+- Sizes are matched to the PPO baseline:
+  - Action networks: ataraxos 160 wide × 4 layers, 1.95M (BLUE) / 1.77M (RED) parameters; PPO
+    baseline 1.95M / 1.80M.
+  - Deployment networks: ataraxos 64 wide × 2 layers, 0.19M / 0.17M; PPO baseline MLP 0.15M / 0.11M.
+  - The paper's networks are much larger: 12.6M (setup) and 14.7M (move).
+
+**PPO baseline size (since 2026-11-27):** `cnn_layer_strides: [1, 2, 2]` in `params_action.yml`
+shrinks the board from 24×24 to 6×6 before the flatten. Before, the single Dense layer from
+24×24×64 to 256 held 9.4M of the 10.8M parameters. Older runs keep their saved configs and still
+load; the key is optional, and without it every layer uses `cnn_strides`. A population search
+started before this change cannot be resumed with the new config, because its checkpoints have the
+old shapes. For that, set `cnn_layer_strides: null` while resuming.
+
+**Tools:** the learning curve, best response and population search all work for ataraxos runs. They
+build the agents from the run's own saved configs for its methods. For ataraxos, the population
+search tunes `magnet_coefficient.BLUE/RED` instead of the entropy coefficients, alongside the
+learning rates.
+
 ## Best response during training (`best response` in `train_agents.py`)
 
 Every `test dictionary/best response/interval` epochs, normal training runs a short best-response test.

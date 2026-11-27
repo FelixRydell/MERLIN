@@ -70,15 +70,19 @@ class Basic_CNN(nn.Module):
     strides: tuple[int, int]
     padding: str
     dtype: Any = jnp.float32
+    # Optional stride per layer (overrides `strides`); downsampling before the
+    # flatten keeps the final Dense small (24x24x64 -> 256 alone is 9.4M weights).
+    layer_strides: tuple[int, ...] | None = None
 
     ##
 
     @nn.compact
     def __call__(self, board: jax.Array) -> jax.Array:
         x = board.astype(self.dtype)
-        for channels in self.channels:
+        for index, channels in enumerate(self.channels):
+            strides = self.strides if self.layer_strides is None else (self.layer_strides[index],) * 2
             x = nn.Conv(
-                channels, kernel_size=self.kernel_size, strides=self.strides,
+                channels, kernel_size=self.kernel_size, strides=strides,
                 padding=self.padding, dtype=self.dtype, param_dtype=jnp.float32,
             )(x)
             x = nn.relu(x)
@@ -98,6 +102,7 @@ class SharedEncoder(nn.Module):
     numeric_dims: tuple[int, ...]
     fusion_dims: tuple[int, ...]
     dtype: Any = jnp.float32
+    cnn_layer_strides: tuple[int, ...] | None = None
 
     ##
 
@@ -107,6 +112,7 @@ class SharedEncoder(nn.Module):
             channels=self.cnn_channels, output_dim=self.board_dim,
             kernel_size=self.cnn_kernel_size, strides=self.cnn_strides,
             padding=self.cnn_padding, dtype=self.dtype, name="board_encoder",
+            layer_strides=self.cnn_layer_strides,
         )(obs["board"])
         z_numeric = Basic_MLP(
             self.numeric_dims, self.dtype, name="numeric_encoder",
@@ -203,6 +209,7 @@ class ActionPolicy(nn.Module):
     value_hidden_dim: int
     action_encoding_dim: int
     dtype: Any = jnp.float32
+    cnn_layer_strides: tuple[int, ...] | None = None
 
     ##
 
@@ -218,6 +225,7 @@ class ActionPolicy(nn.Module):
             cnn_strides=self.cnn_strides, cnn_padding=self.cnn_padding,
             board_dim=self.board_dim, numeric_dims=self.numeric_dims,
             fusion_dims=self.fusion_dims, dtype=self.dtype,
+            cnn_layer_strides=self.cnn_layer_strides,
         )
         self.action_heads = AutoregressiveHeads(
             sizes=self.action_sizes, embedding_dim=self.embedding_dim,
@@ -475,7 +483,7 @@ def create_action_policy(
         "cnn_kernel_size", "cnn_strides", "cnn_padding", "dtype",
     }
     missing = required - config.keys()
-    unknown = config.keys() - required - {"deployment"}
+    unknown = config.keys() - required - {"deployment", "cnn_layer_strides"}
     if missing or unknown:
         raise ValueError(
             f"Architecture keys: missing={sorted(missing)}, unknown={sorted(unknown)}"
@@ -492,6 +500,11 @@ def create_action_policy(
     kwargs.update({name: dimensions(config[name], name) for name in sequence_fields})
     kwargs["cnn_kernel_size"] = pair(config["cnn_kernel_size"], "cnn_kernel_size")
     kwargs["cnn_strides"] = pair(config["cnn_strides"], "cnn_strides")
+    if config.get("cnn_layer_strides") is not None:
+        layer_strides = dimensions(config["cnn_layer_strides"], "cnn_layer_strides")
+        if len(layer_strides) != len(kwargs["cnn_channels"]):
+            raise ValueError("cnn_layer_strides needs one stride per cnn_channels entry.")
+        kwargs["cnn_layer_strides"] = layer_strides
     if config["cnn_padding"] not in ("SAME", "VALID"):
         raise ValueError("cnn_padding must be SAME or VALID.")
     dtypes = {"float32": jnp.float32, "bfloat16": jnp.bfloat16}

@@ -48,6 +48,19 @@ def main() -> None:
         "epochs": 10000,
         "reuse": 4,
 
+        # Weight averaging (Ataraxos-style EMA, any method): after each epoch,
+        # average <- decay * average + (1 - decay) * weights; saved next to every
+        # checkpoint (ema_agents.msgpack). decay 0.9 averages about the last 10
+        # epochs; None = off. evaluate: the population search's cross-play and
+        # the learning curve ("weights": "auto") use the averaged weights.
+        "weight averaging": {"decay": 0.9, "evaluate": True},
+
+        # Ataraxos advantage filtering (ataraxos teams only): train each update on
+        # this fraction of decisions with the largest |advantage|, and only on
+        # those with |advantage| >= the threshold (paper: 0.25 and 0.01).
+        "ataraxos action keep fraction": 0.25,
+        "ataraxos advantage threshold": 0.01,
+
         "population based training": {
             "apply": True,               # False = one normal training run
             "members": 4,

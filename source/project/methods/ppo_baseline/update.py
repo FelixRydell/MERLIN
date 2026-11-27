@@ -27,17 +27,17 @@ TrainStates = dict[str, TeamStates]
 ## Configuration
 ############################################################################################################################
 
-def team_entropy_coefficients(value: Any) -> dict[str, float]:
+def team_entropy_coefficients(value: Any, *, name: str = "entropy_coefficient") -> dict[str, float]:
     """Return {"BLUE": c, "RED": c}; a single number applies to both teams."""
     if not isinstance(value, Mapping):
         value = {"BLUE": value, "RED": value}
     if set(value) != {"BLUE", "RED"}:
-        raise ValueError("entropy_coefficient must be a number or a BLUE/RED mapping.")
+        raise ValueError(f"{name} must be a number or a BLUE/RED mapping.")
     result = {}
     for team, coefficient in value.items():
         if (isinstance(coefficient, bool) or not isinstance(coefficient, (int, float))
                 or not math.isfinite(coefficient) or coefficient < 0):
-            raise ValueError(f"entropy_coefficient/{team} must be a finite nonnegative number.")
+            raise ValueError(f"{name}/{team} must be a finite nonnegative number.")
         result[team] = float(coefficient)
     return result
 
@@ -53,15 +53,50 @@ def validate_target_kl(value: Any) -> float | None:
 
 ##
 
+# Ataraxos-style regularization (Sokota et al. 2025), all off by default:
+#   data_kl_coefficient      * KL(pi || pi_data), sampled: r log r - (r - 1) on the recorded actions
+#   magnet_coefficient       / epoch**magnet_exponent * KL(pi || uniform over legal options), action policy
+#   magnet_deploy_coefficient / epoch**magnet_exponent * the same, deployment policy
+REGULARIZATION_DEFAULTS = {
+    "data_kl_coefficient": 0.0,
+    "magnet_coefficient": 0.0,
+    "magnet_deploy_coefficient": 0.0,
+    "magnet_exponent": 0.3,
+}
+
+def validate_regularization(settings: dict[str, Any]) -> None:
+    """Fill in and check the regularization keys in place."""
+    for name, default in REGULARIZATION_DEFAULTS.items():
+        settings.setdefault(name, default)
+    for name in ("magnet_coefficient", "magnet_deploy_coefficient"):
+        settings[name] = team_entropy_coefficients(settings[name], name=name)
+    for name in ("data_kl_coefficient", "magnet_exponent"):
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be a finite nonnegative number.")
+        settings[name] = float(value)
+
+##
+
+def magnet_weight(coefficient: float, exponent: float, epoch: int | None) -> float:
+    """coefficient / epoch**exponent; epoch None (or below 1) means no annealing yet."""
+    if epoch is None or epoch < 1:
+        return coefficient
+    return coefficient / float(epoch) ** exponent
+
+##
+
 def load_ppo_settings(config: Mapping[str, Any]) -> dict[str, Any]:
     """Validate already loaded PPO settings; perform no file reading."""
 
     settings = dict(config)
     settings.setdefault("target_kl", None)
+    validate_regularization(settings)
     required = {
         "gae_lambda", "clip_epsilon", "value_clip_epsilon", "value_coefficient",
         "entropy_coefficient", "normalize_advantages", "epochs", "sequence_length",
         "minibatch_sequences", "deployment_epochs", "deployment_minibatch_games", "target_kl",
+        *REGULARIZATION_DEFAULTS,
     }
     if settings.keys() != required:
         raise ValueError(
@@ -162,20 +197,27 @@ def _prepare_action_sequences(
 
 def _prepare_filtered_actions(
     record: Trajectory, fraction: float, minibatch_size: int, *, keep_history: bool,
+    min_advantage: float = 0.0,
 ) -> Trajectory:
-    """Gather high-magnitude gameplay decisions with their recorded history windows."""
+    """Gather high-magnitude gameplay decisions with their recorded history windows.
+
+    Keeps the `fraction` of valid decisions with the largest |raw advantage|,
+    but only those with |raw advantage| >= min_advantage (Ataraxos: top 25%
+    and at least 0.01).
+    """
     valid = record["valid"].reshape(-1)
     if not valid.size:
         raise ValueError("Action training requires a nonempty (T, B) rollout.")
-    valid_count = int(jax.device_get(jnp.sum(valid)))
-    kept = math.ceil(fraction * valid_count)
-    # Limit the number of distinct JIT shapes as the count changes between rollouts.
-    minibatches = max(1, math.ceil(kept / minibatch_size))
-    capacity = (1 << (minibatches - 1).bit_length()) * minibatch_size
     raw_advantage = (
         record["raw_advantage"] if "raw_advantage" in record else record["target"] - record["value"]
     )
     magnitude = jnp.abs(raw_advantage).reshape(-1)
+    valid_count = int(jax.device_get(jnp.sum(valid)))
+    above = int(jax.device_get(jnp.sum(valid & ~(magnitude < min_advantage))))
+    kept = min(math.ceil(fraction * valid_count), above)
+    # Limit the number of distinct JIT shapes as the count changes between rollouts.
+    minibatches = max(1, math.ceil(kept / minibatch_size))
+    capacity = (1 << (minibatches - 1).bit_length()) * minibatch_size
     priority = jnp.where(valid, jnp.where(jnp.isfinite(magnitude), magnitude, jnp.inf), -jnp.inf)
     _, selected = jax.lax.top_k(priority, min(capacity, valid.size))
     real = jnp.arange(capacity) < kept
@@ -234,9 +276,27 @@ def _categorical_entropy(logits: tuple[jax.Array, ...]) -> jax.Array:
     return entropy
 ##
 
+def _uniform_kl(logits: tuple[jax.Array, ...]) -> jax.Array:
+    """KL(pi || uniform over the legal options), summed over the conditional heads.
+
+    Per head this is log(number of legal options) - entropy, so its gradient is
+    an entropy bonus; the magnet is "pick each choice uniformly among the legal
+    ones", as Ataraxos' uniform magnet picks a piece and then a move uniformly.
+    """
+    total = jnp.zeros(logits[0].shape[:-1], dtype=jnp.float32)
+    for head in logits:
+        log_prob = jax.nn.log_softmax(head, axis=-1)
+        legal = jnp.isfinite(log_prob)
+        safe_log_prob = jnp.where(legal, log_prob, 0.0)
+        count = jnp.maximum(jnp.sum(legal, axis=-1), 1).astype(jnp.float32)
+        total += jnp.sum(jnp.exp(log_prob) * safe_log_prob, axis=-1) + jnp.log(count)
+    return total
+##
+
 def _empty_update_stats() -> dict[str, jax.Array]:
     result = {name: jnp.array(0.0, dtype=jnp.float32) for name in (
         "policy_sum", "value_sum", "entropy_sum", "kl_sum", "clip_sum",
+        "magnet_kl_sum", "data_kl_sum",
         "actor_count", "value_count", "grad_sum", "optimizer_steps",
     )}
     result["finite"] = jnp.array(True)
@@ -254,6 +314,8 @@ def _finish_update_stats(stats: Mapping[str, jax.Array]) -> dict[str, jax.Array]
         "entropy": stats["entropy_sum"] / actors,
         "approx_kl": stats["kl_sum"] / actors,
         "clip_fraction": stats["clip_sum"] / actors,
+        "magnet_kl": stats["magnet_kl_sum"] / actors,
+        "data_kl": stats["data_kl_sum"] / actors,
         "grad_norm": stats["grad_sum"] / updates,
         "optimizer_steps": stats["optimizer_steps"].astype(jnp.int32),
         "finite": stats["finite"],
@@ -313,12 +375,15 @@ def _make_ppo_updater(
     value_clip = settings["value_clip_epsilon"]
     value_coefficient = float(settings["value_coefficient"])
     entropy_coefficient = team_entropy_coefficients(settings["entropy_coefficient"])[team]
+    data_kl_coefficient = float(settings.get("data_kl_coefficient", 0.0))
     if not recurrent and evaluate_deployment is None:
         raise ValueError("Deployment updates require an evaluation function.")
 
     ##
 
-    def loss(params: Any, state: TrainState, batch: Trajectory) -> tuple[jax.Array, dict[str, jax.Array]]:
+    def loss(
+        params: Any, state: TrainState, batch: Trajectory, magnet: jax.Array,
+    ) -> tuple[jax.Array, dict[str, jax.Array]]:
         candidate = state.replace(params=params)
         if recurrent:
             initial_history = jax.lax.stop_gradient(batch["initial_history"])
@@ -342,11 +407,11 @@ def _make_ppo_updater(
                     method="evaluate_actions", mutable=False,
                 )
                 next_history = _select_rows(transition["valid"], next_history, history)
-                return next_history, (log_prob, value, _categorical_entropy(logits))
+                return next_history, (log_prob, value, _categorical_entropy(logits), _uniform_kl(logits))
 
             ##
 
-            _, (log_prob, value, entropy) = jax.lax.scan(evaluate_step, initial_history, time_batch)
+            _, (log_prob, value, entropy, magnet_kl) = jax.lax.scan(evaluate_step, initial_history, time_batch)
             old_log_prob, old_value = time_batch["log_prob"], time_batch["value"]
             advantage, target = time_batch["advantage"], time_batch["target"]
             actor_mask, value_mask = time_batch["valid"], time_batch["value_valid"]
@@ -356,6 +421,7 @@ def _make_ppo_updater(
             evaluate = cast(Callable[..., Any], evaluate_deployment)
             logits, log_prob, value = evaluate(candidate, trace)
             entropy = _categorical_entropy(logits)
+            magnet_kl = _uniform_kl(logits)
             old_log_prob, old_value = trace["log_prob"], trace["value"]
             advantage, target = batch["advantage"].T, batch["target"].T
             actor_mask = jnp.broadcast_to(batch["valid"][None, :], value.shape)
@@ -372,17 +438,23 @@ def _make_ppo_updater(
             squared_error = jnp.maximum(squared_error, jnp.square(clipped_value - target))
         value_sum = 0.5 * _masked_sum(squared_error, value_mask)
         entropy_sum = _masked_sum(entropy, actor_mask)
+        magnet_kl_sum = _masked_sum(magnet_kl, actor_mask)
+        # Sampled KL(pi || pi_data): the recorded actions come from pi_data, so
+        # E[r log r - (r - 1)] is that KL; each term is >= 0.
+        data_kl_sum = _masked_sum(ratio * log_ratio - (ratio - 1.0), actor_mask)
         actors = jnp.sum(actor_mask, dtype=jnp.float32)
         values = jnp.sum(value_mask, dtype=jnp.float32)
         total = (
             policy_sum / jnp.maximum(actors, 1.0)
             + value_coefficient * value_sum / jnp.maximum(values, 1.0)
             - entropy_coefficient * entropy_sum / jnp.maximum(actors, 1.0)
+            + magnet * magnet_kl_sum / jnp.maximum(actors, 1.0)
+            + data_kl_coefficient * data_kl_sum / jnp.maximum(actors, 1.0)
         )
         stats = _empty_update_stats()
         stats.update({
             "policy_sum": policy_sum, "value_sum": value_sum,
-            "entropy_sum": entropy_sum,
+            "entropy_sum": entropy_sum, "magnet_kl_sum": magnet_kl_sum, "data_kl_sum": data_kl_sum,
             "kl_sum": _masked_sum((ratio - 1.0) - log_ratio, actor_mask),
             "clip_sum": _masked_sum((jnp.abs(ratio - 1.0) > clip).astype(jnp.float32), actor_mask),
             "actor_count": actors, "value_count": values,
@@ -396,6 +468,7 @@ def _make_ppo_updater(
         state: TrainState,
         dataset: Trajectory,
         rng: jax.Array,
+        magnet: jax.Array | float = 0.0,
     ) -> tuple[TrainState, jax.Array, dict[str, jax.Array]]:
         """Return the updated state, RNG and RAW statistic sums (see _finish_update_stats)."""
         count = dataset["valid"].shape[0]
@@ -413,7 +486,7 @@ def _make_ppo_updater(
 
             def take_step(current_state):
                 (objective, stats), gradients = jax.value_and_grad(loss, has_aux=True)(
-                    current_state.params, current_state, batch,
+                    current_state.params, current_state, batch, jnp.asarray(magnet, dtype=jnp.float32),
                 )
                 candidate_state = current_state.apply_gradients(grads=gradients)
                 gradient_norm = optax.global_norm(gradients)
@@ -526,6 +599,7 @@ def make_update_agents(
     target_kl: float | None = None,
     observation_reconstructors: Mapping[str, Callable[..., Any]] | None = None,
     action_keep_fractions: Mapping[str, float] | None = None,
+    action_min_advantages: Mapping[str, float] | None = None,
     time_chunk: int | None = None,
 ) -> Callable[[TrainStates, Trajectory, jax.Array], tuple[TrainStates, dict[str, Any], jax.Array]]:
     """Create pure training-state updates; return updated states, metrics, RNG.
@@ -559,6 +633,12 @@ def make_update_agents(
             raise ValueError("target_kl must be None or a finite positive number.")
     reconstructors = dict(observation_reconstructors or {})
     keep_fractions = dict(action_keep_fractions or {})
+    min_advantages = dict(action_min_advantages or {})
+    magnet_settings = {
+        name: team_entropy_coefficients(settings.get(name, 0.0), name=name)
+        for name in ("magnet_coefficient", "magnet_deploy_coefficient")
+    }
+    magnet_exponent = float(settings.get("magnet_exponent", 0.3))
     for fraction in keep_fractions.values():
         if isinstance(fraction, bool) or not isinstance(fraction, (float, int)) or not 0 < fraction <= 1:
             raise ValueError("Action keep fractions must be in (0, 1].")
@@ -591,8 +671,19 @@ def make_update_agents(
         train_states: TrainStates,
         batch: Trajectory,
         rng_update: jax.Array,
+        *,
+        epoch: int | None = None,
     ) -> tuple[TrainStates, dict[str, Any], jax.Array]:
+        """epoch: the training epoch, for annealing the magnet weights (None = no annealing)."""
         key = rng_update
+        magnets = {
+            team: magnet_weight(magnet_settings["magnet_coefficient"][team], magnet_exponent, epoch)
+            for team in ("BLUE", "RED")
+        }
+        deploy_magnets = {
+            team: magnet_weight(magnet_settings["magnet_deploy_coefficient"][team], magnet_exponent, epoch)
+            for team in ("BLUE", "RED")
+        }
         action_states: TeamStates = dict(train_states["action"])
         deployment_states: TeamStates = dict(train_states["deploy"])
         metrics: dict[str, Any] = {"action": {}, "deploy": {}}
@@ -625,7 +716,7 @@ def make_update_agents(
                             actor_samples += int(jnp.sum(dataset["valid"]))
                             value_samples += int(jnp.sum(dataset["value_valid"]))
                         state = action_states[team]
-                        state, key, stats = update_action_slice[team](state, dataset, key)
+                        state, key, stats = update_action_slice[team](state, dataset, key, magnets[team])
                         action_states[team] = state
                         raw = _merge_update_stats(raw, stats)
                         del dataset
@@ -638,12 +729,13 @@ def make_update_agents(
                     "actor_samples": jnp.asarray(actor_samples, dtype=jnp.int32),
                     "value_samples": jnp.asarray(value_samples, dtype=jnp.int32),
                 }
+                stats["magnet_weight"] = jnp.asarray(magnets[team], dtype=jnp.float32)
                 metrics["action"][team] = stats
                 finite &= stats["finite"]
             elif fraction < 1.0:
                 dataset = _prepare_filtered_actions(
                     _action_subset(record), fraction, settings["minibatch_sequences"],
-                    keep_history=verify_action_probabilities,
+                    keep_history=verify_action_probabilities, min_advantage=min_advantages.get(team, 0.0),
                 )
             else:
                 dataset = _prepare_action_sequences(
@@ -673,11 +765,12 @@ def make_update_agents(
                         "pre_update_replay_error": jnp.asarray(maxima[1], dtype=jnp.float32),
                         "pre_update_history_error": jnp.asarray(maxima[2], dtype=jnp.float32),
                     }
-                state, key, raw = update_action[team](train_states["action"][team], dataset, key)
+                state, key, raw = update_action[team](train_states["action"][team], dataset, key, magnets[team])
                 stats = {
                     **_finish_update_stats(raw), **probability_stats,
                     "actor_samples": jnp.sum(dataset["valid"], dtype=jnp.int32),
                     "value_samples": jnp.sum(dataset["value_valid"], dtype=jnp.int32),
+                    "magnet_weight": jnp.asarray(magnets[team], dtype=jnp.float32),
                 }
                 del dataset
                 action_states[team] = state
@@ -703,12 +796,14 @@ def make_update_agents(
                         train_states["deploy"][team],
                         dataset,
                         key,
+                        deploy_magnets[team],
                     )
                     stats = _finish_update_stats(stats)
 
                 deployment_states[team] = state
                 metrics["deploy"][team] = {
                     **stats,
+                    "magnet_weight": jnp.asarray(deploy_magnets[team], dtype=jnp.float32),
                     "games": jnp.array(game_count, dtype=jnp.int32),
                 }
                 finite &= stats["finite"]

@@ -130,6 +130,10 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
         **trainer.config["ppo"],
         "epochs": 1,
         "entropy_coefficient": 0.0,
+        # A best response is unregularized, also for Ataraxos agents.
+        "data_kl_coefficient": 0.0,
+        "magnet_coefficient": 0.0,
+        "magnet_deploy_coefficient": 0.0,
         "value_clip_epsilon": None,
     }
     update_response = {
