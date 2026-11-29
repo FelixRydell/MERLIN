@@ -27,11 +27,14 @@ from source.project.training.paper_values import flatten, tex_key, write_values_
 
 def _write_paper_values(
     path: Path, output: Path, best: dict[str, Any], lineage: list[dict[str, Any]], fixed: dict[str, Any],
+    generation_bests: list[dict[str, Any]],
 ) -> None:
     """pbt.* = the current best member and its ancestry; the rest are the run's fixed settings.
 
     Win rates are percentages. pbt.gNNN.* is the winner's checkpoint chain at
-    generation NNN: the member slot it trained in and that slot's settings.
+    generation NNN: the member slot it trained in and that slot's settings. That
+    ancestor need not have ranked first in generation NNN; pbt.best.gNNN.* is the
+    member that did.
     """
     values = dict(fixed)
     values.update({tex_key("pbt", key): value for key, value in best["parameters"].items()})
@@ -41,8 +44,9 @@ def _write_paper_values(
         "pbt.win_rate.RED": 100 * best["win_rates"]["RED"],
         "pbt.generation": best["generation"], "pbt.epoch": best["epoch"], "pbt.member": best["member"],
     })
-    for record in lineage:
-        prefix = f"pbt.g{record['generation']:03}"
+    records = [(f"pbt.g{record['generation']:03}", record) for record in lineage]
+    records += [(f"pbt.best.g{record['generation']:03}", record) for record in generation_bests]
+    for prefix, record in records:
         values.update({tex_key(prefix, key): value for key, value in record["parameters"].items()})
         values.update({
             f"{prefix}.member": record["member"], f"{prefix}.score": record["score"],
@@ -334,6 +338,51 @@ def train_population(run_config: dict[str, Any]) -> Path:
     )
 
 
+def rewrite_paper_values(run: str | Path) -> Path:
+    """Rewrite pbt_values.tex and best.json of a population run from its population.jsonl.
+
+    run: the run folder, relative to runs/pbt ("y26_w48/06_Sunday/000") or absolute.
+    Nothing is trained. The search is replayed exactly as resume does, with the
+    settings the run itself recorded: run config and starting checkpoint from
+    generation 1, members from its member folders, and the fixed settings from
+    member 0's copy of the configs (generation 1, member 0 trained with the
+    untouched baseline values). Run it on the machine that ran the search, since
+    population.jsonl stores absolute checkpoint paths.
+    """
+    root = Path(__file__).resolve().parents[3]
+    requested = Path(run).expanduser()
+    output = (requested if requested.is_absolute() else root / "runs/pbt" / requested).resolve()
+    first = output / "generation_001"
+    if not (output / "population.jsonl").is_file() or not first.is_dir():
+        raise ValueError(f"{output} is not a population run with a finished first generation.")
+    spec = json.loads((first / "crossplay_spec.json").read_text(encoding="utf-8"))
+    trial = yaml.safe_load((first / "member_00" / "trial.yml").read_text(encoding="utf-8"))
+    run_config = {**spec["run_config"], "checkpoint": trial["checkpoint"]}
+    settings = population_settings(run_config)
+    initial_epoch = 0
+    if trial["checkpoint"] != "fresh":
+        initial_epoch = int(Path(trial["checkpoint"]).parent.name.removeprefix("epoch_"))
+    started = max(
+        int(path.name.removeprefix("generation_")) for path in output.glob("generation_[0-9][0-9][0-9]")
+    )
+    # The recorded generation count; without a PBT block, the generations that were started.
+    recorded = (run_config.get(PBT_KEY) or {}).get("generations", started)
+    return _train_population(
+        run_config,
+        members=len(list(first.glob("member_[0-9][0-9]"))),
+        generations=max(recorded, started),
+        epochs_per_generation=int(trial["epochs"]) - initial_epoch,
+        search_seed=settings["search seed"],
+        parallel_members=settings["parallel members"],
+        member_memory_gib=settings["member memory gib"],
+        member_gpu_memory_gib=settings["member gpu memory gib"],
+        resume=output,
+        rewrite_only=True,
+        code_source=first / "member_00" / "source",
+    )
+
+##
+
 def _train_population(
     run_config: dict[str, Any],
     *,
@@ -347,8 +396,15 @@ def _train_population(
     member_memory_gib: float = 9.0,
     member_gpu_memory_gib: float = 3.5,
     resume: str | Path | None = None,
+    rewrite_only: bool = False,
+    code_source: Path | None = None,
 ) -> Path:
     """Run PPO trials, up to `parallel_members` at a time.
+
+    rewrite_only (with resume): replay the finished generations, rewrite
+    pbt_values.tex and best.json for the last of them, and stop; nothing is
+    trained, moved or appended. code_source: the source folder whose configs
+    are read (default: this checkout's); see rewrite_paper_values.
 
     resume: an existing run folder, relative to runs/pbt
     ("y26_w48/03_Thursday/000") or absolute. Its finished generations (all
@@ -385,7 +441,9 @@ def _train_population(
         raise ValueError("Use fresh or an explicit shared starting checkpoint for population training.")
 
     root = Path(__file__).resolve().parents[3]
-    source = root / "source"
+    source = code_source if code_source is not None else root / "source"
+    if rewrite_only and resume is None:
+        raise ValueError("rewrite_only needs resume (the run folder to rewrite).")
     configs = source / "project/methods/ppo_baseline/configs"
     method_configs = source / "project/methods" / method / "configs"
 
@@ -482,6 +540,8 @@ def _train_population(
     ]
     checkpoints = [initial] * members
     winners: list[dict[str, Any]] = []
+    # The first-ranked row of every finished generation (for pbt.best.gNNN.*).
+    generation_bests: list[dict[str, Any]] = []
     history = output / "population.jsonl"
 
     def rank_results(results: list[dict[str, Any]], generation: int) -> tuple[dict[str, Any], dict[int, list[dict[str, Any]]]]:
@@ -538,7 +598,11 @@ def _train_population(
                         "(members, epochs_per_generation, search_seed, starting checkpoint or tuned configs differ)."
                     )
             best, lineage = rank_results(results, start)
+            generation_bests.append(best)
             if start == generations:
+                if rewrite_only:
+                    start += 1
+                    break
                 raise ValueError(f"resume: all {generations} generations of {output} are already finished.")
             advance(results, best, lineage, start, epoch)
             start += 1
@@ -549,6 +613,14 @@ def _train_population(
                 f"Rows found per generation: {found}. If every generation has the same "
                 "other count, set members to that count."
             )
+        if rewrite_only:
+            (output / "best.json").write_text(json.dumps({**best, "lineage": lineage[best["member"]]}, indent=2) + "\n")
+            _write_paper_values(
+                output / "pbt_values.tex", output, best, lineage[best["member"]], fixed_values, generation_bests,
+            )
+            print(f"Rewrote {output / 'pbt_values.tex'} and best.json from generations 1-{start - 1} "
+                  f"(best member {best['member']}, score {best['score']:.3f}).", flush=True)
+            return output
         unfinished = output / f"generation_{start:03}"
         if unfinished.exists():
             target = output / f"generation_{start:03}_failed"
@@ -653,8 +725,11 @@ def _train_population(
                 file.write(json.dumps(row, allow_nan=False) + "\n")
 
         best, lineage = rank_results(results, generation)
+        generation_bests.append(best)
         (output / "best.json").write_text(json.dumps({**best, "lineage": lineage[best["member"]]}, indent=2) + "\n")
-        _write_paper_values(output / "pbt_values.tex", output, best, lineage[best["member"]], fixed_values)
+        _write_paper_values(
+            output / "pbt_values.tex", output, best, lineage[best["member"]], fixed_values, generation_bests,
+        )
         print(f"Generation {generation}: best member {best['member']}, score {best['score']:.3f}", flush=True)
         print("Rank  Member   Score   Gap to best   BLUE win   RED win", flush=True)
         for rank, row in enumerate(results, start=1):

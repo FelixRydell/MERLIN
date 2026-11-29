@@ -420,10 +420,18 @@ To change the precision, set `SIGNIFICANT_DIGITS` in `training/paper_values.py`.
 | `pbt.<setting>` (`learning_rate.BLUE`, `entropy_coefficient.RED`, ...) | the current best member's tuned settings |
 | `pbt.score`, `pbt.win_rate.BLUE`, `pbt.win_rate.RED` | its cross-play score; win rates in % |
 | `pbt.generation`, `pbt.epoch`, `pbt.member` | when and in which slot it was best |
-| `pbt.gNNN.<setting>`, `pbt.gNNN.member`, `pbt.gNNN.score`, ... | the winner's ancestry: the settings its checkpoint chain trained with at generation NNN (a PBT schedule) |
+| `pbt.gNNN.<setting>`, `pbt.gNNN.member`, `pbt.gNNN.score`, ... | the winner's ancestry: the settings its checkpoint chain trained with at generation NNN (a PBT schedule). This ancestor need not have ranked first in generation NNN |
+| `pbt.best.gNNN.<setting>`, `pbt.best.gNNN.member`, `pbt.best.gNNN.score`, ... | the member that ranked first in generation NNN (since 2026-11-29) |
 | `pbt.base.<setting>` | the starting value of each tuned setting |
 | `pbt.members`, `pbt.generations`, `pbt.epochs_per_generation`, ... | the search setup |
 | `ppo.*`, `opt_action.*`, `opt_deploy.*`, `params_action.*`, `params_deploy.*` | fixed settings from the method configs, read once when the run starts |
 | `run.*` | the run config (`run.batch_size`, `run.rollout_steps`, `run.evaluation.games`, ...); spaces become `_` |
 
 `best.json` also holds the winner's ancestry (`lineage`).
+
+`python -m scripts.rewrite_pbt_values --run y26_w48/06_Sunday/000` rewrites `pbt_values.tex` and
+`best.json` of an existing population run from its `population.jsonl`, without training: for example
+to add the `pbt.best.gNNN.*` keys to a run from before 2026-11-29. It replays the search with the
+settings the run recorded (its run config, and member 0's copy of the method configs from generation 1),
+so later config edits do not leak in. Run it on the machine that ran the search: `population.jsonl`
+stores absolute checkpoint paths.
