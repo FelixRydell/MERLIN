@@ -35,7 +35,9 @@ deployment_minibatch_games: 32
 # entropy temperature 0.1 / iteration^0.3 (here as a magnet KL on deployment).
 # An iteration is one epoch; annealing continues across checkpoints and
 # population generations. Per team, so the population search can tune them.
-data_kl_coefficient: 0.1
+data_kl_coefficient:
+  BLUE: 0.1
+  RED: 0.1
 magnet_coefficient:
   BLUE: 0.05
   RED: 0.05

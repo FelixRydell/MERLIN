@@ -54,7 +54,7 @@ def validate_target_kl(value: Any) -> float | None:
 ##
 
 # Ataraxos-style regularization (Sokota et al. 2025), all off by default:
-#   data_kl_coefficient      * KL(pi || pi_data), sampled: r log r - (r - 1) on the recorded actions
+#   data_kl_coefficient      * KL(pi || pi_data) (per team), sampled: r log r - (r - 1) on the recorded actions
 #   magnet_coefficient       / epoch**magnet_exponent * KL(pi || uniform over legal options), action policy
 #   magnet_deploy_coefficient / epoch**magnet_exponent * the same, deployment policy
 REGULARIZATION_DEFAULTS = {
@@ -68,13 +68,12 @@ def validate_regularization(settings: dict[str, Any]) -> None:
     """Fill in and check the regularization keys in place."""
     for name, default in REGULARIZATION_DEFAULTS.items():
         settings.setdefault(name, default)
-    for name in ("magnet_coefficient", "magnet_deploy_coefficient"):
+    for name in ("data_kl_coefficient", "magnet_coefficient", "magnet_deploy_coefficient"):
         settings[name] = team_entropy_coefficients(settings[name], name=name)
-    for name in ("data_kl_coefficient", "magnet_exponent"):
-        value = settings[name]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-            raise ValueError(f"{name} must be a finite nonnegative number.")
-        settings[name] = float(value)
+    value = settings["magnet_exponent"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError("magnet_exponent must be a finite nonnegative number.")
+    settings["magnet_exponent"] = float(value)
 
 ##
 
@@ -375,7 +374,9 @@ def _make_ppo_updater(
     value_clip = settings["value_clip_epsilon"]
     value_coefficient = float(settings["value_coefficient"])
     entropy_coefficient = team_entropy_coefficients(settings["entropy_coefficient"])[team]
-    data_kl_coefficient = float(settings.get("data_kl_coefficient", 0.0))
+    data_kl_coefficient = team_entropy_coefficients(
+        settings.get("data_kl_coefficient", 0.0), name="data_kl_coefficient",
+    )[team]
     if not recurrent and evaluate_deployment is None:
         raise ValueError("Deployment updates require an evaluation function.")
 

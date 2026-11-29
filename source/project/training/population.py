@@ -412,7 +412,8 @@ def _train_population(
             or not math.isfinite(member_gpu_memory_gib) or member_gpu_memory_gib < 0:
         raise ValueError("member_gpu_memory_gib must be a nonnegative number (0 = no GPU cap).")
     # Tuned settings -> config file. Ataraxos has no entropy bonus; its uniform-magnet
-    # coefficient plays that role, so it is tuned instead.
+    # coefficient plays that role (KL to uniform = -entropy + const), so it is tuned instead.
+    # data_kl_coefficient stays fixed: PPO clipping and target_kl already bound each step.
     regularizer = "magnet_coefficient" if method == "ataraxos" else "entropy_coefficient"
     parameters = {
         "learning_rate.BLUE": config_file("opt_action.yml"),
