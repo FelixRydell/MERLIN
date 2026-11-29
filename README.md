@@ -340,6 +340,13 @@ unchanged policy (cycle 0) and the last cycle are always validated. The best of 
 then measured on `test games` new games, and compared with the unchanged policy on the same games.
 Before 2026-11-27 the cycles were fixed at 0, 1, 2, 5, 10 and 20.
 
+Each cycle trains on `training games` complete games (default: the run's `batch size`). Since
+2026-11-28 the response update streams each batch to the GPU in time slices of `optimization step
+length` decisions, like main training, so its GPU memory no longer grows with game length. Before that
+the update held every whole game on the GPU at once and could run out of memory on later checkpoints,
+where games are longer. `verify probabilities: true` turns the old full-history log-probability check
+back on; it needs whole games on the GPU again, so it disables the slicing.
+
 ## Best responses (`scripts/best_response.py`)
 
 `python -m scripts.best_response --run y26_w48/03_Thursday/005` (or `--run latest`) measures how

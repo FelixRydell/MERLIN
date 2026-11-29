@@ -85,6 +85,16 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
     chunk_steps = _positive_int(settings.get("evaluation chunk steps", 32), "evaluation chunk steps")
     max_steps = _positive_int(settings.get("evaluation max steps", 8192), "evaluation max steps")
     target_kl = float(settings.get("target KL", 0.02))
+    # The full-history probability check needs each whole game on the GPU at once; without it,
+    # updates stream in time slices like main training, so memory does not grow with game length.
+    verify = settings.get("verify probabilities", False)
+    if type(verify) is not bool:
+        raise ValueError("best response/verify probabilities must be true or false.")
+    sequence_length = _positive_int(trainer.config["ppo"]["sequence_length"], "ppo sequence_length")
+    time_chunk = settings.get("optimization step length", trainer.config.get("optimization step length"))
+    if time_chunk is None:
+        time_chunk = sequence_length * max(1, 128 // sequence_length)
+    time_chunk = _positive_int(time_chunk, "optimization step length")
     if not math.isfinite(target_kl) or target_kl <= 0:
         raise ValueError("best response/target KL must be finite and positive.")
     # Validation checkpoints (candidates for selection); the unchanged policy (cycle 0) and
@@ -143,7 +153,8 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
             trainer.infer_evaluate_dep_R,
             teams=(team,),
             update_deployment=False,
-            verify_action_probabilities=True,
+            verify_action_probabilities=verify,
+            time_chunk=None if verify else time_chunk,
             target_kl=target_kl,
         )
         for team in ("BLUE", "RED")
@@ -251,7 +262,19 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
             "advantage": advantage.astype(np.float32),
             "target": np.where(record["value_valid"], target, 0.0).astype(np.float32),
         }
-        return {"action": {team: jax.tree.map(jnp.asarray, result)}}
+        if not verify:
+            # Pad time to whole slices (one compiled slice shape for any game length). Padding
+            # repeats the last frame so masks stay legal, and has no actor or critic loss.
+            pad = (-valid.shape[0]) % time_chunk
+            if pad:
+                result = {
+                    name: np.pad(np.asarray(value), ((0, pad),) + ((0, 0),) * (np.ndim(value) - 1), mode="edge")
+                    for name, value in result.items()
+                }
+                for name in ("valid", "value_valid"):
+                    result[name][-pad:] = False
+        # Host arrays: the update moves one time slice at a time to the device.
+        return {"action": {team: result}}
 
     ##
 
@@ -331,10 +354,13 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
                         f"clip={float(stats['clip_fraction']):.4g} | "
                         f"entropy={float(stats['entropy']):.4g} | "
                         f"steps={int(stats['optimizer_steps'])} | "
-                        f"KL stop={bool(stats['kl_stopped'])} | parameter change={change:.4g}\n"
-                        f"  probability check | recorded history={float(stats['pre_update_direct_error']):.3g} | "
-                        f"replayed history={float(stats['pre_update_replay_error']):.3g} | "
-                        f"history difference={float(stats['pre_update_history_error']):.3g}",
+                        f"KL stop={bool(stats['kl_stopped'])} | parameter change={change:.4g}"
+                        + (
+                            f"\n  probability check | recorded history={float(stats['pre_update_direct_error']):.3g} | "
+                            f"replayed history={float(stats['pre_update_replay_error']):.3g} | "
+                            f"history difference={float(stats['pre_update_history_error']):.3g}"
+                            if verify else ""
+                        ),
                         flush=True,
                     )
                 del batch, record
@@ -353,11 +379,6 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
                 "learning_curve": learning_curve,
                 "updates": update_curve,
             }
-            print(
-                f"{team} response | selected cycle={best_cycle} | independent test: "
-                f"{before_test['win_rate']:.1%} -> {after_test['win_rate']:.1%} | "
-                f"change={improvement:+.1%} ({test_games} games)", flush=True,
-            )
         return metrics
 
     ##

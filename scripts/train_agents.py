@@ -83,8 +83,6 @@ def main() -> None:
 
         "best response": {
             "epochs": 50,                  # Response update cycles.
-            "training games": 128,         # Complete games per cycle (default: batch size). Each update holds
-                                           # whole games on the GPU, so lower this, not batch size, on OOM.
             "evaluation cycles": [25, 50], # Validated candidates (cycle 0 = unchanged is always one).
             "evaluation games": 128,       # Candidate selection.
             "test games": 128,             # Independent final comparison.
