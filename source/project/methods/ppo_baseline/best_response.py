@@ -267,10 +267,13 @@ def make_test_best_response(trainer: Any) -> Callable[..., dict[str, Any]]:
             # repeats the last frame so masks stay legal, and has no actor or critic loss.
             pad = (-valid.shape[0]) % time_chunk
             if pad:
-                result = {
-                    name: np.pad(np.asarray(value), ((0, pad),) + ((0, 0),) * (np.ndim(value) - 1), mode="edge")
-                    for name, value in result.items()
-                }
+                # Fields may be nested (observation dicts, per-head masks): pad every leaf.
+                result = jax.tree.map(
+                    lambda value: np.pad(
+                        np.asarray(value), ((0, pad),) + ((0, 0),) * (np.ndim(value) - 1), mode="edge",
+                    ),
+                    result,
+                )
                 for name in ("valid", "value_valid"):
                     result[name][-pad:] = False
         # Host arrays: the update moves one time slice at a time to the device.
