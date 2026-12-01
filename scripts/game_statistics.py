@@ -1,0 +1,69 @@
+#####################################################################################################################################################
+## Sensor and weapon usage in new test games
+#####################################################################################################################################################
+#
+# Plays new games between both teams' agents of one checkpoint and reports how they use
+# their sensors and weapons: mean uses per game (95% interval), round of first use,
+# HOVERTAC vs INFOTAC, launch success, hit rates and kills by weapon and target, riser and
+# SLAMEYE detection rates, kills and losses per unit type, and the game outcome.
+# Results go to <run>/game_statistics/epoch_EEEEE[_average]/ (summary.csv, summary.json,
+# games.csv and game_statistics_values.tex). See source/project/training/game_statistics.py.
+#
+#     python -m scripts.game_statistics --method ataraxos --run y26_w48/06_Sunday/001
+
+import argparse
+
+#####################################################################################################################################################
+## Run
+##
+
+def main() -> None:
+    config = {
+        # Method folder under runs/ that "run" counts from: "ppo_baseline", "ataraxos" (or e.g.
+        # "blue_ataraxos__red_ppo_baseline"). None = look in runs/ppo_baseline and runs/ataraxos.
+        "method": "ppo_baseline",
+        # Training run folder relative to runs/<method>, e.g. "y26_w48/03_Thursday/005", an absolute
+        # path, or a list of a run and its resumed continuations. "latest" = the newest run.
+        "run": "latest",
+        # Checkpoint epoch whose BLUE and RED agents play, or "latest".
+        "epoch": "latest",
+        # "auto" = the run's weight averaging/evaluate setting, "average" = the EMA weights saved
+        # next to the checkpoint, "current" = the trained weights.
+        "weights": "auto",
+
+        "games": 1024,
+        # Nucleus sampling of the action policies: 1.0 = sample the full distribution.
+        "top p": 0.95,
+        "seed": 123,
+        # Unset keys come from the run's run_config.yml "evaluation" settings:
+        # "batch size", "chunk steps", "max steps".
+    }
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run", nargs="+", default=None, help="Run folder(s) or latest; overrides config['run'].")
+    parser.add_argument("--method", default=None, help="Method folder under runs/; overrides config['method'].")
+    parser.add_argument("--epoch", default=None, help="Checkpoint epoch or latest; overrides config['epoch'].")
+    parser.add_argument("--games", type=int, default=None, help="Number of games; overrides config['games'].")
+    parser.add_argument("--top-p", type=float, default=None, help="Top p; overrides config['top p'].")
+    args = parser.parse_args()
+    if args.run:
+        config["run"] = args.run if len(args.run) > 1 else args.run[0]
+    if args.method:
+        config["method"] = None if args.method.lower() == "none" else args.method
+    if args.epoch:
+        config["epoch"] = args.epoch
+    if args.games:
+        config["games"] = args.games
+    if args.top_p is not None:
+        config["top p"] = args.top_p
+
+    from source.project.training.game_statistics import game_statistics
+
+    game_statistics(config)
+
+##
+
+if __name__ == "__main__":
+    main()
+
+#####################################################################################################################################################

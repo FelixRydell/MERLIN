@@ -401,6 +401,36 @@ A response saves a checkpoint every `checkpoint interval` epochs (default 100). 
 finished responses and continues unfinished ones from their newest checkpoint. Afterwards, only the
 final checkpoint of each response is kept, since each one is about 300 MB.
 
+## Game statistics (`scripts/game_statistics.py`)
+
+`python -m scripts.game_statistics --method ataraxos --run y26_w48/06_Sunday/001` plays new games
+(default 1024) between both teams' agents of one checkpoint (`epoch`, default the latest; `weights` as
+for learning curves) with `top p` = 0.95 (set in the script, or `--top-p`), and reports per game how
+the agents use their sensors and weapons:
+
+- for every use: the mean number of uses per game (95% interval) and the mean round of the first use. BLUE: LFAS, MTLS, Merlin and Wildcat launch attempts and successful launches, search and
+  reclassification dips, Stingray from Merlin (HOVERTAC: on the Merlin's own dip contact; INFOTAC: on
+  a contact of a frigate's LFAS or the other Merlin) and from Wildcat (always INFOTAC). RED:
+  periscope and active sonar (per submarine type and combined), Kilo and Akula torpedoes, cruise
+  missiles, snorting, WSM communications broadcasts, mast/snorkel exposures;
+- reclassification dips: contacts in reach, reclassified as Sub or NonSub, still PossSub, and the
+  resolved share; RED sensor results: % of games where the periscope (also: the MEU) and active sonar
+  found a BLUE ship, and the share of uses that did;
+- detections: riser (mast/snorkel) and SLAMEYE detections and their rates per exposure and per cruise
+  missile launch, and LFAS uses and search dips that detected a submarine;
+- launch success, HOVERTAC share, and per weapon the shots that damaged a unit and the units sunk by
+  type (NonSubs included);
+- P(Kilo sunk), P(Akula sunk), NonSubs, frigates, Wave Class RFAs and merchant vessels sunk per game,
+  aircraft lost to fuel or a lost host ship, and the outcome (win, MEU eliminated, out of time, rounds).
+
+Events are recorded inside the rollout through its per-step shaping hook with weight 0, so play is
+unchanged. Each step holds one decision, so damage in a step is credited to that step's weapon; the
+script warns if damage ever appears in a step without a weapon. Games that do not finish within
+`max steps` are left out and reported. Results go to `<run>/game_statistics/epoch_EEEEE[_average]/`:
+`summary.csv` and `summary.json` (one row per statistic), `games.csv` (every count per game) and
+`game_statistics_values.tex` (`\val{stats.<key>}`, e.g. `\val{stats.lfas.games}`,
+`\val{stats.rate.hovertac_share}`, `\val{stats.kill.kilo.probability}`; rates in %).
+
 ## Values for the paper (`pbt_values.tex`)
 
 After every generation, the population search rewrites `runs/pbt/<run>/pbt_values.tex`. It holds one

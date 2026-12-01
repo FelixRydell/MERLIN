@@ -285,7 +285,8 @@ class MatchEvaluator:
         jax.config.update("jax_default_matmul_precision", "highest")
         setup = setup_from_run(run_dir, run_config)
         env = setup["env"]
-        self.templates = {"action": setup["train_states_action"], "deploy": setup["train_states_deploy"]}
+        self.setup = setup  # env, callbacks and templates, for other collectors (game_statistics.py)
+        self.templates ={"action": setup["train_states_action"], "deploy": setup["train_states_deploy"]}
         callbacks = make_ppo_rollout_callbacks(env, setup["get_obs_B"], setup["get_obs_R"], top_p=settings["top p"])
         self._evaluate = make_evaluate_agents(
             env=env,
