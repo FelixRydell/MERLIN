@@ -3,9 +3,10 @@
 ## Values for papers: a generated TeX file of \csname macros
 ############################################################################################################################
 #
-# write_values_tex(path, values) writes one line per value:
+# write_values_tex(path, values, method=method_tag(run_config)) writes one line per value,
+# every key starting with the run's method tag ("ppo" or "ata"; see method_tag):
 #
-#     \expandafter\gdef\csname val@ppo.target_kl\endcsname{0.03}
+#     \expandafter\gdef\csname val@ata.pbt.ppo.target_kl\endcsname{0.03}
 #
 # Use it in a paper with
 #
@@ -13,7 +14,7 @@
 #     \newcommand{\val}[1]{\ifcsname val@#1\endcsname\csname val@#1\endcsname
 #       \else\textbf{??\detokenize{#1}}\fi}
 #
-# and \val{pbt.learning_rate.BLUE} or $\eta = \val{pbt.learning_rate.BLUE}$ in the text.
+# and \val{ppo.pbt.learning_rate.BLUE} or $\eta = \val{ata.pbt.learning_rate.BLUE}$ in the text.
 
 import math
 import re
@@ -83,10 +84,24 @@ def flatten(prefix: str, mapping: Mapping[str, Any], *, skip: tuple[str, ...] = 
 
 ##
 
-def write_values_tex(path: Path, values: Mapping[str, Any], *, header: str = "") -> None:
-    """Write every value as \\expandafter\\gdef\\csname val@<key>\\endcsname{<value>}."""
+METHOD_TAGS = {"ppo_baseline": "ppo", "ataraxos": "ata"}
+
+def method_tag(run_config: Mapping[str, Any]) -> str:
+    """"ppo" or "ata" when both teams use that method; "<BLUE tag>-<RED tag>" (e.g. "ata-ppo") otherwise."""
+    blue, red = (METHOD_TAGS.get(name, name) for name in (
+        run_config.get("BLUE method", "ppo_baseline"), run_config.get("RED method", "ppo_baseline"),
+    ))
+    return tex_key(blue if blue == red else f"{blue}-{red}")
+
+##
+
+def write_values_tex(path: Path, values: Mapping[str, Any], *, method: str, header: str = "") -> None:
+    """Write every value as \\expandafter\\gdef\\csname val@<method>.<key>\\endcsname{<value>}."""
+    if not method or "." in method:
+        raise ValueError("method must be a tag such as 'ppo' or 'ata' (see method_tag).")
     lines = ["% Generated file: do not edit; it is overwritten by the next run."]
     lines += [f"% {line}" for line in header.splitlines()]
+    lines.append(f"% Every key starts with the method tag {method!r}: \\val{{{method}.<key>}}.")
     lines += [
         "% Use: \\input{this file} and",
         "%   \\newcommand{\\val}[1]{\\ifcsname val@#1\\endcsname\\csname val@#1\\endcsname",
@@ -94,7 +109,9 @@ def write_values_tex(path: Path, values: Mapping[str, Any], *, header: str = "")
         "",
     ]
     for key in sorted(values):
-        lines.append(f"\\expandafter\\gdef\\csname val@{tex_key(key)}\\endcsname{{{format_value(values[key])}}}")
+        lines.append(
+            f"\\expandafter\\gdef\\csname val@{method}.{tex_key(key)}\\endcsname{{{format_value(values[key])}}}"
+        )
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
     temporary.replace(path)   # a paper build never sees a half-written file

@@ -72,7 +72,7 @@ def _outcome(match: Mapping[str, int], team: str) -> dict[str, Any]:
 def _write_response_tex(path: Path, rows, settings, epochs, run_dir: Path, run_config) -> None:
     """br.<TEAM>.<epoch>.before.wins etc.; rates in %, score_rate_change in percentage points."""
     from source.project.training.learning_curve import fixed_values
-    from source.project.training.paper_values import tex_key, write_values_tex
+    from source.project.training.paper_values import method_tag, tex_key, write_values_tex
 
     values = fixed_values("br", run_dir, run_config)
     values.update({tex_key("br", key): value for key, value in settings.items() if key != "runs"})
@@ -85,7 +85,7 @@ def _write_response_tex(path: Path, rows, settings, epochs, run_dir: Path, run_c
             for name in ("win_rate", "tie_rate", "loss_rate", "score_rate"):
                 values[f"{prefix}.{phase}.{name}"] = 100 * row[f"{phase}_{name}"]
         values[f"{prefix}.score_rate_change"] = 100 * row["score_rate_change"]
-    write_values_tex(path, values, header=(
+    write_values_tex(path, values, method=method_tag(run_config), header=(
         f"Best responses for {', '.join(settings['runs'])}\n"
         "br.<TEAM>.<epoch>.before|after.wins/ties/losses/score (score = wins + ties / 2) against the frozen\n"
         "epoch-<epoch> opponent; *_rate in %; br.<TEAM>.<epoch>.score_rate_change in percentage points."

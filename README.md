@@ -247,7 +247,7 @@ Results go to `<run>/learning_curve/`:
   as `pbt_values.tex` (see below). `curve.<TEAM>.<frozen epoch>.<opponent epoch>.win_rate`, `.ci_low`
   and `.ci_high` are in %, and `.wins`, `.completed` and `.unfinished` are counts.
   `curve.<TEAM>.<frozen epoch>.mean_win_rate` is the mean over all opponents, for example
-  `\val{curve.BLUE.4000.mean_win_rate}`. The file also holds the evaluation settings
+  `\val{ppo.curve.BLUE.4000.mean_win_rate}`. The file also holds the evaluation settings
   (`curve.games`, `curve.max_steps`, ...) and the run's settings (`curve.run.*`, `curve.ppo.*`,
   `curve.opt_action.*`, ...), read from the config files the run's methods loaded: for an ataraxos
   run its own `ppo.yml` and `params_*.yml` (before 2026-11-30 these were always the ppo_baseline
@@ -393,7 +393,7 @@ Results go to `<run>/best_response/`:
   - `br.<TEAM>.<epoch>.before.wins`, `.ties`, `.losses` and `.score`, and the same with `after`;
   - `.win_rate`, `.tie_rate`, `.loss_rate` and `.score_rate` in %;
   - `br.<TEAM>.<epoch>.score_rate_change` in percentage points, for example
-    `\val{br.RED.1000.score_rate_change}`;
+    `\val{ata.br.RED.1000.score_rate_change}`;
   - the settings, as `br.response_epochs`, `br.games`, `br.run.*`, `br.ppo.*`, and so on.
 - `epoch_EEEEE_TEAM/`: one folder per response, with its `train.log`.
 
@@ -428,8 +428,8 @@ unchanged. Each step holds one decision, so damage in a step is credited to that
 script warns if damage ever appears in a step without a weapon. Games that do not finish within
 `max steps` are left out and reported. Results go to `<run>/game_statistics/epoch_EEEEE[_average]/`:
 `summary.csv` and `summary.json` (one row per statistic), `games.csv` (every count per game) and
-`game_statistics_values.tex` (`\val{stats.<key>}`, e.g. `\val{stats.lfas.games}`,
-`\val{stats.rate.hovertac_share}`, `\val{stats.kill.kilo.probability}`; rates in %).
+`game_statistics_values.tex` (`\val{<method>.stats.<key>}`, e.g. `\val{ata.stats.lfas.per_game}`,
+`\val{ppo.stats.rate.hovertac_share}`, `\val{ata.stats.kill.kilo.probability}`; rates in %).
 
 ## Values for the paper (`pbt_values.tex`)
 
@@ -437,8 +437,14 @@ After every generation, the population search rewrites `runs/pbt/<run>/pbt_value
 `\csname` macro per value:
 
 ```tex
-\expandafter\gdef\csname val@pbt.learning_rate.BLUE\endcsname{\ensuremath{2.5235 \times 10^{-5}}}
+\expandafter\gdef\csname val@ppo.pbt.learning_rate.BLUE\endcsname{\ensuremath{2.5235 \times 10^{-5}}}
 ```
+
+Every key in every values file (`pbt_values.tex`, `learning_curve_values.tex`,
+`best_response_values.tex`, `game_statistics_values.tex`) starts with the run's method tag: `ppo`
+(PPO baseline) or `ata` (Ataraxos), so values of both methods can be loaded into one paper. A run
+with different methods per team gets `<BLUE tag>-<RED tag>`, e.g. `ata-ppo`. The keys in the table
+below are written without the tag. Values files written before 2026-12-01 have no tag.
 
 Use it in the paper with
 
@@ -447,7 +453,7 @@ Use it in the paper with
 \newcommand{\val}[1]{\ifcsname val@#1\endcsname\csname val@#1\endcsname
   \else\textbf{??\detokenize{#1}}\fi}
 ...
-$\eta_{\mathrm{BLUE}} = \val{pbt.learning_rate.BLUE}$, batch size \val{run.batch_size}
+$\eta_{\mathrm{BLUE}} = \val{ppo.pbt.learning_rate.BLUE}$, batch size \val{ppo.run.batch_size}
 ```
 
 A missing key prints a bold `??key` instead of breaking the build. Floats have 5 significant digits,
@@ -469,10 +475,3 @@ To change the precision, set `SIGNIFICANT_DIGITS` in `training/paper_values.py`.
 | `run.*` | the run config (`run.batch_size`, `run.rollout_steps`, `run.evaluation.games`, ...); spaces become `_` |
 
 `best.json` also holds the winner's ancestry (`lineage`).
-
-`python -m scripts.rewrite_pbt_values --run y26_w48/06_Sunday/000` rewrites `pbt_values.tex` and
-`best.json` of an existing population run from its `population.jsonl`, without training: for example
-to add the `pbt.best.gNNN.*` keys to a run from before 2026-11-29. It replays the search with the
-settings the run recorded (its run config, and member 0's copy of the method configs from generation 1),
-so later config edits do not leak in. Run it on the machine that ran the search: `population.jsonl`
-stores absolute checkpoint paths.

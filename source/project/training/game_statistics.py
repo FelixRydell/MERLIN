@@ -522,7 +522,7 @@ def game_statistics(config: Mapping[str, Any]) -> Path:
         for game in range(len(completed)):
             writer.writerow([game, int(completed[game]), *[f"{totals[name][game]:g}" for name in names],
                              *["" if np.isnan(firsts[name][game]) else f"{firsts[name][game]:g}" for name, _ in USES]])
-    from source.project.training.paper_values import write_values_tex
+    from source.project.training.paper_values import method_tag, write_values_tex
 
     values = fixed_values("stats", run_dir, run_config)
     values.update({f"stats.settings.{key}": value for key, value in settings.items()})
@@ -533,7 +533,7 @@ def game_statistics(config: Mapping[str, Any]) -> Path:
         if row["ci_low"] is not None:
             values[f"stats.{row['key']}.ci_low"] = row["ci_low"]
             values[f"stats.{row['key']}.ci_high"] = row["ci_high"]
-    write_values_tex(output / "game_statistics_values.tex", values, header=(
+    write_values_tex(output / "game_statistics_values.tex", values, method=method_tag(run_config), header=(
         f"Game statistics of {run_dir} epoch {epoch} ({settings['weights']} weights), "
         f"{int(completed.sum())} finished games, top p {settings['top p']}\n"
         "stats.<use>.per_game: mean uses per game (.ci_low/.ci_high: 95% interval); .first_round: mean round of\n"

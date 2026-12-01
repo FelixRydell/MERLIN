@@ -193,7 +193,7 @@ def _percent(value: float | None) -> float | None:
 
 def _write_curve_tex(path: Path, rows, settings, frozen_epochs, interval, run_dir, run_config) -> None:
     """curve.<TEAM>.<frozen epoch>.<opponent epoch>.win_rate etc.; rates in %."""
-    from source.project.training.paper_values import tex_key, write_values_tex
+    from source.project.training.paper_values import method_tag, tex_key, write_values_tex
 
     values = fixed_values("curve", run_dir, run_config)
     values.update({tex_key("curve", key): value for key, value in settings.items() if key != "runs"})
@@ -212,7 +212,7 @@ def _write_curve_tex(path: Path, rows, settings, frozen_epochs, interval, run_di
             rates = [row["win_rate"] for row in rows
                      if row["frozen_team"] == team and row["frozen_epoch"] == frozen and row["win_rate"] is not None]
             values[tex_key("curve", team, frozen, "mean_win_rate")] = _percent(sum(rates) / len(rates)) if rates else None
-    write_values_tex(path, values, header=(
+    write_values_tex(path, values, method=method_tag(run_config), header=(
         f"Learning curve of {', '.join(settings['runs'])}\n"
         "curve.<TEAM>.<frozen epoch>.<opponent epoch>.win_rate: the frozen team's win rate in % over finished\n"
         "games (ci_low/ci_high: 95% Wilson interval); curve.<TEAM>.<frozen epoch>.mean_win_rate: over all opponents."
