@@ -221,7 +221,10 @@ process only.
 
 For a normal (non-PBT) training run, `python -m scripts.learning_curve --run y26_w48/03_Thursday/005`
 (from the MERLIN folder; `--run latest`, the default, takes the run with the newest checkpoint)
-freezes the BLUE and RED agents of the `frozen epochs` (default 100, 500, 1000, 2000, 4000). Each
+freezes the BLUE and RED agents of the `frozen epochs` (default 100, 500, 1000, 2000, 4000). The run
+path counts from `runs/<method>`, where `method` is set in the script (default `ppo_baseline`) or
+with `--method ataraxos`; `latest` then searches that method only. `--method none` looks in both
+`runs/ppo_baseline` and `runs/ataraxos` (an error if the folder exists in both). Each
 frozen agent then plays the other team's agents from epochs 0, 100, 200, ... up to the largest
 frozen epoch, 128 games per match. Frozen BLUE at E against RED at e is the match BLUE(E) vs RED(e).
 A match that is in both lists, such as BLUE(500) vs RED(2000), is played once. Each match has its own
@@ -246,7 +249,9 @@ Results go to `<run>/learning_curve/`:
   `curve.<TEAM>.<frozen epoch>.mean_win_rate` is the mean over all opponents, for example
   `\val{curve.BLUE.4000.mean_win_rate}`. The file also holds the evaluation settings
   (`curve.games`, `curve.max_steps`, ...) and the run's settings (`curve.run.*`, `curve.ppo.*`,
-  `curve.opt_action.*`, ...).
+  `curve.opt_action.*`, ...), read from the config files the run's methods loaded: for an ataraxos
+  run its own `ppo.yml` and `params_*.yml` (before 2026-11-30 these were always the ppo_baseline
+  files). In a mixed pairing the per-network files get a team level, e.g. `curve.params_action.BLUE.*`.
 - `matches.jsonl`: one row per match, written as soon as the match finishes. A rerun skips the
   matches already in it, so an interrupted evaluation continues. The settings it ran with are in
   `settings.json`, and a rerun with other settings stops with an error.
@@ -349,7 +354,8 @@ back on; it needs whole games on the GPU again, so it disables the slicing.
 
 ## Best responses (`scripts/best_response.py`)
 
-`python -m scripts.best_response --run y26_w48/03_Thursday/005` (or `--run latest`) measures how
+`python -m scripts.best_response --run y26_w48/03_Thursday/005` (or `--run latest`; add
+`--method ataraxos` for an ataraxos run, as for learning curves) measures how
 exploitable a normal training run's agents are. It does this for each of the `epochs` (default 100,
 500, 1000, 2000, 4000):
 
@@ -375,6 +381,11 @@ The game itself has no draw. A tie here is a game that has not finished within t
 
 Each response is a separate process, started like the population members (see above): `parallel`,
 `member memory gib` and `member gpu memory gib`, with the same staggered starts and restarts.
+Each job's output goes to its `train.log`; the terminal repeats every epoch summary line from it
+(every `print dictionary` interval) with the job's name, its target epoch and the estimated time
+left. Population members report the same way. With `parallel` > 1 each job is capped at `member gpu
+memory gib`; a job that needs more fails with `RESOURCE_EXHAUSTED: Out of memory`, so lower
+`parallel` (1 = no cap) or raise the cap.
 Results go to `<run>/best_response/`:
 
 - `best_response.csv` and `best_response.json`: one row per epoch and team.

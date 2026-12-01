@@ -198,6 +198,54 @@ def _exit_reason(code: int) -> str:
     return f"killed by {name}{hint}"
 
 
+def _duration(seconds: float) -> str:
+    minutes = max(0, round(seconds / 60))
+    return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+class _Progress:
+    """Follows a member's train.log and reports each new epoch summary line ("Epoch N | ...")."""
+
+    def __init__(self, trial: Path, started: float):
+        self.log = trial / "train.log"
+        self.position = 0
+        self.started = started
+        self.first: tuple[int, float] | None = None
+        try:
+            self.target = int(yaml.safe_load((trial / "trial.yml").read_text(encoding="utf-8"))["epochs"])
+        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError):
+            self.target = None
+
+    def report(self, prefix: str) -> None:
+        try:
+            with self.log.open("rb") as file:
+                file.seek(self.position)
+                chunk = file.read()
+        except OSError:
+            return
+        end = chunk.rfind(b"\n") + 1  # leave a partly written last line for the next poll
+        self.position += end
+        latest = None
+        for line in chunk[:end].decode("utf-8", errors="replace").splitlines():
+            head, _, rest = line.partition(" | ")
+            if head.startswith("Epoch ") and head[6:].isdigit():
+                latest = (int(head[6:]), rest)
+        if latest is None:
+            return
+        epoch, rest = latest
+        now = time.monotonic()
+        if self.first is None:
+            self.first = (epoch, now)
+        parts = [f"epoch {epoch}" + (f"/{self.target}" if self.target is not None else "")]
+        parts.append(f"{_duration(now - self.started)} elapsed")
+        first_epoch, first_time = self.first
+        if self.target is not None and epoch > first_epoch:
+            parts.append(f"~{_duration((self.target - epoch) * (now - first_time) / (epoch - first_epoch))} left")
+        if rest:
+            parts.append(rest)
+        print(f"{prefix}: " + " | ".join(parts), flush=True)
+
+
 def _reset_member(trial: Path) -> None:
     """Start a failed member over from its parent checkpoint."""
     shutil.rmtree(trial / "runs", ignore_errors=True)
@@ -223,6 +271,7 @@ def _train_parallel(
     name = lambda member: (names or {}).get(member, f"member {member}")
     pending: deque[tuple[int, Path, int]] = deque((member, trial, 1) for member, trial in trials)
     running: dict[int, tuple[subprocess.Popen, Path, int, Any, float]] = {}
+    progress: dict[int, _Progress] = {}
     last_start = -math.inf
     last_note = -math.inf
     env = {**os.environ, "PYTHONUNBUFFERED": "1", **extra_env}
@@ -241,10 +290,11 @@ def _train_parallel(
         while pending or running:
             for member, (process, trial, attempt, log, _) in list(running.items()):
                 code = process.poll()
+                progress[member].report(f"{label} {name(member)}")
                 if code is None:
                     continue
                 log.close()
-                del running[member]
+                del running[member], progress[member]
                 if code == 0:
                     print(f"{label} {name(member)} finished (log: {trial / 'train.log'})", flush=True)
                     continue
@@ -280,6 +330,7 @@ def _train_parallel(
                     )
                     last_start = time.monotonic()
                     running[member] = (process, trial, attempt, log, last_start)
+                    progress[member] = _Progress(trial, last_start)
                     retry = f" (attempt {attempt})" if attempt > 1 else ""
                     print(f"{label} {name(member)} started{retry}, pid {process.pid}, "
                           f"{len(running)} running", flush=True)

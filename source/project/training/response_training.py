@@ -96,7 +96,7 @@ def _write_response_tex(path: Path, rows, settings, epochs, run_dir: Path, run_c
 def best_response(config: Mapping[str, Any]) -> Path:
     """Train and evaluate best responses to frozen agents; returns the output folder."""
     root = Path(__file__).resolve().parents[3]
-    folders = _resolve_runs(config.get("run"), root)
+    folders = _resolve_runs(config.get("run"), root, config.get("method"))
     output = folders[-1] / config.get("output folder", "best_response")
     epochs = sorted({int(epoch) for epoch in config["epochs"]})
     teams = [team for team in TEAMS if team in config.get("teams", TEAMS)]

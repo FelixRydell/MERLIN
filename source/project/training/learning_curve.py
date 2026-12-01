@@ -42,32 +42,48 @@ def _method_folder(run_config: Mapping[str, Any]) -> str:
 
 ##
 
-def _resolve_runs(run: str | Path | Sequence[str | Path] | None, root: Path) -> list[Path]:
+def _resolve_runs(
+    run: str | Path | Sequence[str | Path] | None, root: Path, method: str | None = None,
+) -> list[Path]:
     """Training run folders; "latest" (or None) = the run with the newest checkpoint.
 
-    A relative path counts from runs/ppo_baseline, runs/ataraxos (or the folder of
-    another method pairing) or runs/, e.g. "y26_w48/03_Thursday/005" or
-    "ataraxos/y26_w48/03_Thursday/005"; an absolute path also works.
+    method: the method folder under runs/ ("ppo_baseline", "ataraxos", or e.g.
+    "blue_ataraxos__red_ppo_baseline" for a mixed pairing) that a relative path counts
+    from, and that "latest" searches. None: a relative path is looked up under
+    runs/ppo_baseline, runs/ataraxos and runs/ (an error if it exists in several), and
+    "latest" searches every method. An absolute path is used as it is.
     """
     runs = root / "runs"
+    if method is not None:
+        if not isinstance(method, str) or not method or method == "pbt" or not (runs / method).is_dir():
+            available = sorted(path.name for path in runs.iterdir() if path.is_dir() and path.name != "pbt") \
+                if runs.is_dir() else []
+            raise FileNotFoundError(f"method {method!r}: no folder runs/{method}. Run folders exist for {available}.")
     if run is None or (isinstance(run, str) and run.strip().lower() == "latest"):
         # runs/<method>/yYY_wWW/NN_Day/NNN/epoch_N: not population members or response jobs.
-        candidates = [path for path in runs.glob("*/*/*/*/epoch_*/checkpoint")
+        pattern = f"{method}/*/*/*/epoch_*/checkpoint" if method is not None else "*/*/*/*/epoch_*/checkpoint"
+        candidates = [path for path in runs.glob(pattern)
                       if path.is_dir() and path.parents[4].name != "pbt"]
         if not candidates:
-            raise FileNotFoundError(f"No checkpoints found under {runs}.")
+            raise FileNotFoundError(f"No checkpoints found under {runs / method if method else runs}.")
         return [max(candidates, key=lambda path: path.stat().st_mtime_ns).parents[1]]
     folders = []
     for item in ([run] if isinstance(run, (str, Path)) else run):
         requested = Path(item).expanduser()
-        options = [requested] if requested.is_absolute() else [
-            runs / "ppo_baseline" / requested, runs / "ataraxos" / requested, runs / requested, requested,
-        ]
+        if requested.is_absolute():
+            options = [requested]
+        elif method is not None:
+            options = [runs / method / requested]
+        else:
+            options = [runs / "ppo_baseline" / requested, runs / "ataraxos" / requested, runs / requested, requested]
         found = [option.resolve() for option in options if (option / "run_config.yml").is_file()]
         if not found:
             raise FileNotFoundError(f"{item}: no training run folder (with run_config.yml) at {[str(o) for o in options]}.")
-        if len(set(found)) > 1 and not requested.is_absolute():
-            raise ValueError(f"{item} matches several runs {sorted(set(map(str, found)))}; give the method folder too.")
+        if len(set(found)) > 1:
+            raise ValueError(
+                f"{item} matches several runs {sorted(set(map(str, found)))}; "
+                'set "method" (e.g. "ataraxos") or give the path from runs/, e.g. "ataraxos/' + str(requested) + '".'
+            )
         folders.append(found[0])
     if not folders:
         raise ValueError("run: give at least one run folder.")
@@ -143,11 +159,29 @@ def fixed_values(prefix: str, run_dir: Path, run_config: Mapping[str, Any]) -> d
         "print dictionary", "checkpoint dictionary", "test dictionary", "best response",
         "checkpoint", "pbt snapshot", "population based training", "population training",
     ))
-    configs = run_dir / "configs" / "methods" / "ppo_baseline"
-    for filename in ("ppo.yml", "opt_action.yml", "opt_deploy.yml", "params_action.yml", "params_deploy.yml"):
-        if (configs / filename).is_file():
-            loaded = yaml.safe_load((configs / filename).read_text(encoding="utf-8")) or {}
-            values.update(flatten(tex_key(prefix, filename.removesuffix(".yml")), loaded))
+    # The files each method actually loaded (see train.py and the methods' setup): an ataraxos
+    # team reads its own file where it has one and the ppo_baseline file otherwise; ppo.yml
+    # is ataraxos' only when both teams are ataraxos (PPOTrainer._setup_optimization).
+    methods_dir = run_dir / "configs" / "methods"
+    blue, red = run_config.get("BLUE method", "ppo_baseline"), run_config.get("RED method", "ppo_baseline")
+
+    def load(method: str, filename: str) -> Mapping[str, Any] | None:
+        for folder in (method, "ppo_baseline"):
+            path = methods_dir / folder / filename
+            if path.is_file():
+                return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return None
+
+    ppo = load(blue if blue == red else "ppo_baseline", "ppo.yml")
+    if ppo is not None:
+        values.update(flatten(tex_key(prefix, "ppo"), ppo))
+    for filename in ("opt_action.yml", "opt_deploy.yml", "params_action.yml", "params_deploy.yml"):
+        name = filename.removesuffix(".yml")
+        # Mixed pairings: one set per team (<prefix>.params_action.BLUE.*), as the teams differ.
+        for team, method in (((None, blue),) if blue == red else (("BLUE", blue), ("RED", red))):
+            loaded = load(method, filename)
+            if loaded is not None:
+                values.update(flatten(tex_key(prefix, name, *((team,) if team else ())), loaded))
     return values
 
 ##
@@ -323,7 +357,7 @@ class MatchEvaluator:
 def learning_curve(config: Mapping[str, Any]) -> Path:
     """Evaluate frozen agents against the other team's agents over training; returns the output folder."""
     root = Path(__file__).resolve().parents[3]
-    folders = _resolve_runs(config.get("run"), root)
+    folders = _resolve_runs(config.get("run"), root, config.get("method"))
     run_dir = folders[0]
     output = folders[-1] / config.get("output folder", "learning_curve")
     run_config = yaml.safe_load((run_dir / "run_config.yml").read_text(encoding="utf-8"))

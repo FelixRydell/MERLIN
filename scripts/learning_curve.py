@@ -17,9 +17,13 @@ import argparse
 
 def main() -> None:
     config = {
-        # Training run folder relative to runs/ppo_baseline, e.g. "y26_w48/03_Thursday/005", or an
+        # Method folder under runs/ that "run" counts from: "ppo_baseline", "ataraxos" (or e.g.
+        # "blue_ataraxos__red_ppo_baseline"). None = look in runs/ppo_baseline and runs/ataraxos
+        # (an error if the folder exists in both).
+        "method": "ppo_baseline",
+        # Training run folder relative to runs/<method>, e.g. "y26_w48/03_Thursday/005", or an
         # absolute path. A list takes a run and its resumed continuations (the later folder wins for
-        # an epoch saved in both). "latest" = the run with the newest checkpoint.
+        # an epoch saved in both). "latest" = the run with the newest checkpoint (of that method).
         "run": "latest",
 
         "frozen epochs": [100, 500, 1000, 2000, 4000],
@@ -35,7 +39,10 @@ def main() -> None:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", nargs="+", default=None, help="Run folder(s); overrides config['run'].")
+    parser.add_argument("--method", default=None, help="Method folder under runs/; overrides config['method'].")
     args = parser.parse_args()
+    if args.method:
+        config["method"] = None if args.method.lower() == "none" else args.method
     if args.run:
         config["run"] = args.run if len(args.run) > 1 else args.run[0]
 
