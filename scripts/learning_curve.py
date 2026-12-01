@@ -33,8 +33,11 @@ def main() -> None:
         "last opponent epoch": None,
 
         "games": 128,
+        # Nucleus sampling of the action policies in the evaluation games (1.0 = the full
+        # distribution); the same as the game statistics and the runs' own evaluation.
+        "top p": 0.95,
         # Unset keys come from the run's run_config.yml "evaluation" settings:
-        # "seed", "batch size", "chunk steps", "max steps", "top p".
+        # "seed", "batch size", "chunk steps", "max steps".
     }
 
     parser = argparse.ArgumentParser()
