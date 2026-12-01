@@ -2,31 +2,34 @@
 ## Sensor and weapon usage in new test games
 #####################################################################################################################################################
 #
-# Plays new games between both teams' agents of one checkpoint and reports how they use
+# Plays new games between both teams' agents of each checkpoint epoch and reports how they use
 # their sensors and weapons: mean uses per game (95% interval), round of first use,
 # HOVERTAC vs INFOTAC, launch success, hit rates and kills by weapon and target, riser and
 # SLAMEYE detection rates, kills and losses per unit type, and the game outcome.
-# Results go to <run>/game_statistics/epoch_EEEEE[_average]/ (summary.csv, summary.json,
-# games.csv and game_statistics_values.tex). See source/project/training/game_statistics.py.
+# Results go to <run>/game_statistics[_average]/: per epoch epoch_EEEEE/ (summary.csv, summary.json,
+# games.csv), and over all epochs summary.csv, summary.json and game_statistics_values.tex
+# (\val{<method>.stats.<epoch>.<key>}). See source/project/training/game_statistics.py.
 #
 #     python -m scripts.game_statistics --method ataraxos --run y26_w48/06_Sunday/001
 
 import argparse
+from typing import Any
 
 #####################################################################################################################################################
 ## Run
 ##
 
 def main() -> None:
-    config = {
+    config: dict[str, Any] = {
         # Method folder under runs/ that "run" counts from: "ppo_baseline", "ataraxos" (or e.g.
         # "blue_ataraxos__red_ppo_baseline"). None = look in runs/ppo_baseline and runs/ataraxos.
         "method": "ppo_baseline",
         # Training run folder relative to runs/<method>, e.g. "y26_w48/03_Thursday/005", an absolute
         # path, or a list of a run and its resumed continuations. "latest" = the newest run.
         "run": "latest",
-        # Checkpoint epoch whose BLUE and RED agents play, or "latest".
-        "epoch": "latest",
+        # Checkpoint epochs: at each, that epoch's BLUE and RED agents play `games` games.
+        # "latest" = the newest checkpoint only.
+        "epochs": [100, 200, 500, 2000, 4000],
         # "auto" = the run's weight averaging/evaluate setting, "average" = the EMA weights saved
         # next to the checkpoint, "current" = the trained weights.
         "weights": "auto",
@@ -42,7 +45,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", nargs="+", default=None, help="Run folder(s) or latest; overrides config['run'].")
     parser.add_argument("--method", default=None, help="Method folder under runs/; overrides config['method'].")
-    parser.add_argument("--epoch", default=None, help="Checkpoint epoch or latest; overrides config['epoch'].")
+    parser.add_argument("--epochs", nargs="+", default=None, help="Checkpoint epochs or latest; overrides config['epochs'].")
     parser.add_argument("--games", type=int, default=None, help="Number of games; overrides config['games'].")
     parser.add_argument("--top-p", type=float, default=None, help="Top p; overrides config['top p'].")
     args = parser.parse_args()
@@ -50,8 +53,8 @@ def main() -> None:
         config["run"] = args.run if len(args.run) > 1 else args.run[0]
     if args.method:
         config["method"] = None if args.method.lower() == "none" else args.method
-    if args.epoch:
-        config["epoch"] = args.epoch
+    if args.epochs:
+        config["epochs"] = "latest" if args.epochs == ["latest"] else [int(epoch) for epoch in args.epochs]
     if args.games:
         config["games"] = args.games
     if args.top_p is not None:

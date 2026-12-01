@@ -404,7 +404,8 @@ final checkpoint of each response is kept, since each one is about 300 MB.
 ## Game statistics (`scripts/game_statistics.py`)
 
 `python -m scripts.game_statistics --method ataraxos --run y26_w48/06_Sunday/001` plays new games
-(default 1024) between both teams' agents of one checkpoint (`epoch`, default the latest; `weights` as
+(default 1024) between both teams' agents at each of the `epochs` (default 100, 200, 500, 2000, 4000;
+`"latest"` = the newest checkpoint; `weights` as
 for learning curves) with `top p` = 0.95 (set in the script, or `--top-p`), and reports per game how
 the agents use their sensors and weapons:
 
@@ -426,10 +427,13 @@ the agents use their sensors and weapons:
 Events are recorded inside the rollout through its per-step shaping hook with weight 0, so play is
 unchanged. Each step holds one decision, so damage in a step is credited to that step's weapon; the
 script warns if damage ever appears in a step without a weapon. Games that do not finish within
-`max steps` are left out and reported. Results go to `<run>/game_statistics/epoch_EEEEE[_average]/`:
-`summary.csv` and `summary.json` (one row per statistic), `games.csv` (every count per game) and
-`game_statistics_values.tex` (`\val{<method>.stats.<key>}`, e.g. `\val{ata.stats.lfas.per_game}`,
-`\val{ppo.stats.rate.hovertac_share}`, `\val{ata.stats.kill.kilo.probability}`; rates in %).
+`max steps` are left out and reported. Results go to `<run>/game_statistics[_average]/`: per epoch
+`epoch_EEEEE/summary.csv`, `summary.json` (one row per statistic) and `games.csv` (every count per
+game); over all epochs `summary.csv` (with an epoch column), `summary.json` and
+`game_statistics_values.tex` (`\val{<method>.stats.<epoch>.<key>}`, e.g.
+`\val{ata.stats.4000.lfas.per_game}`, `\val{ppo.stats.500.rate.hovertac_share}`,
+`\val{ata.stats.2000.kill.kilo.probability}`; rates in %). All epochs play the same game seed, and
+the game collector is compiled once. A rerun skips epochs already played with the same settings.
 
 ## Values for the paper (`pbt_values.tex`)
 

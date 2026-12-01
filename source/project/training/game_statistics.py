@@ -2,13 +2,14 @@
 ## Sensor and weapon usage in new test games
 ############################################################################################################################
 #
-# Plays new games between both teams' agents of one checkpoint (sampling with top p) and
+# Plays new games between both teams' agents of each requested checkpoint (sampling with top p) and
 # records, per game, every sensor and weapon use, its outcome, kills by weapon and target,
 # detections of RED (riser, SLAMEYE) and the game outcome. Output in
-# <run>/<output folder>/epoch_EEEEE[_average]/:
-#   summary.csv / summary.json   one row per statistic: counts per game and rates, with 95% intervals
-#   games.csv                    one row per game: every recorded count (for your own analysis)
-#   game_statistics_values.tex   the summary as \val{stats.<key>} macros (percentages in %)
+# <run>/<output folder>[_average]/:
+#   epoch_EEEEE/summary.csv|json  one row per statistic: counts per game and rates, with 95% intervals
+#   epoch_EEEEE/games.csv         one row per game: every recorded count (for your own analysis)
+#   summary.csv / summary.json    all epochs together (summary.csv has an epoch column)
+#   game_statistics_values.tex    \val{<method>.stats.<epoch>.<key>} macros (percentages in %)
 #
 # Events are recorded inside the rollout through its per-step shaping hook (weight 0, so
 # rewards and play are unchanged). Every step carries exactly one decision, so a hit, kill or
@@ -21,7 +22,7 @@
 import csv
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -229,8 +230,11 @@ def make_event_recorder(env):
 ## Games
 ############################################################################################################################
 
-def _play(setup, states, settings, key) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
-    """Per-game totals {event: (games,)}, first-use rounds {event: (games,)} (nan = never), completed."""
+GameTotals = tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray]
+
+def make_player(setup: Mapping[str, Any], settings: Mapping[str, Any]) -> Callable[[Any, jax.Array], GameTotals]:
+    """play(states, key): per-game totals {event: (games,)}, first-use rounds {event: (games,)}
+    (nan = never) and completed flags. The collector is built (and compiled) once for all calls."""
     from jax.experimental import checkify
     from source.project.methods.ppo_baseline.rollout_adapter import make_ppo_rollout_callbacks
     from source.project.training.rollout import make_collect_rollout
@@ -246,6 +250,15 @@ def _play(setup, states, settings, key) -> tuple[dict[str, np.ndarray], np.ndarr
     )
     reset = jax.jit(checkify.checkify(env.reset))
     games, batch_size = settings["games"], min(settings["batch size"], settings["games"])
+
+    def play(states: Any, key: jax.Array) -> GameTotals:
+        return _play(setup, states, settings, key, collect, reset, games, batch_size)
+
+    return play
+
+##
+
+def _play(setup, states, settings, key, collect, reset, games: int, batch_size: int) -> GameTotals:
     totals: dict[str, list[np.ndarray]] = {}
     firsts: dict[str, list[np.ndarray]] = {}
     completed_all = []
@@ -444,52 +457,7 @@ def summarize(totals, firsts, env) -> list[dict[str, Any]]:
 ## Run
 ############################################################################################################################
 
-def game_statistics(config: Mapping[str, Any]) -> Path:
-    """Play new games between one checkpoint's agents and write the usage statistics; returns the output folder."""
-    root = Path(__file__).resolve().parents[3]
-    folders = _resolve_runs(config.get("run"), root, config.get("method"))
-    run_dir = folders[0]
-    run_config = yaml.safe_load((run_dir / "run_config.yml").read_text(encoding="utf-8"))
-    available = _checkpoints(folders)
-    if not available:
-        raise FileNotFoundError(f"No checkpoints in {[str(folder) for folder in folders]}.")
-    requested = config.get("epoch", "latest")
-    epoch = max(available) if str(requested).lower() == "latest" else int(requested)
-    if epoch not in available:
-        raise FileNotFoundError(f"No epoch-{epoch} checkpoint (saved: {sorted(available)[:3]} ... {sorted(available)[-3:]}).")
-    average = use_weight_average(config, run_config)
-    settings = {**evaluation_settings(config, run_config), "epoch": epoch,
-                "weights": "average" if average else "current"}
-    output = folders[-1] / config.get("output folder", "game_statistics") / f"epoch_{epoch:05}{'_average' if average else ''}"
-    output.mkdir(parents=True, exist_ok=True)
-    print(f"Game statistics for {run_dir} epoch {epoch} ({settings['weights']} weights): "
-          f"{settings['games']} games, top p {settings['top p']}, seed {settings['seed']}", flush=True)
-
-    evaluator = MatchEvaluator(run_dir, run_config, settings)
-    agents = evaluator.checkpoint_agents(available[epoch], epoch=None if average else epoch, average=average)
-    states = {kind: {
-        team: evaluator.templates[kind][team].replace(
-            params=jax.device_put(agents[kind][team]), opt_state=(), step=jnp.asarray(0, dtype=jnp.int32),
-        ) for team in TEAMS
-    } for kind in ("action", "deploy")}
-    totals, firsts, completed = _play(evaluator.setup, states, settings,
-                                      jax.random.fold_in(jax.random.PRNGKey(settings["seed"]), 0x5354))
-    env = evaluator.setup["env"]
-    unfinished = int((~completed).sum())
-    if unfinished:
-        print(f"WARNING: {unfinished} of {len(completed)} games did not finish within {settings['max steps']} "
-              "decisions; they are left out of every statistic (raise \"max steps\").", flush=True)
-    finished = {name: values[completed] for name, values in totals.items()}
-    finished_firsts = {name: values[completed] for name, values in firsts.items()}
-    if not completed.any():
-        raise RuntimeError("No game finished; nothing to summarize.")
-    for name in ("check.unattributed_red_damage", "check.unattributed_blue_damage"):
-        if np.sum(finished[name]):
-            print(f"WARNING: {name} = {np.sum(finished[name]):g}: damage in steps without a weapon of the "
-                  "other team; the weapon attribution may be off.", flush=True)
-    rows = summarize(finished, finished_firsts, env)
-
-    ## Print
+def _print_rows(rows: list[dict[str, Any]]) -> None:
     section = None
     for row in rows:
         if row["section"] != section:
@@ -506,40 +474,153 @@ def game_statistics(config: Mapping[str, Any]) -> Path:
                   if row["numerator"] is not None and row["unit"] == "%" else "")
         print(f"  {row['label']:<68} {text:>8}{interval}{counts}", flush=True)
 
-    ## Write
-    with (output / "summary.csv").open("w", encoding="utf-8", newline="") as file:
+##
+
+def _write_rows_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    (output / "summary.json").write_text(json.dumps({
-        **settings, "run": [str(folder) for folder in folders], "finished_games": int(completed.sum()),
-        "unfinished_games": unfinished, "rows": rows,
-    }, indent=2) + "\n")
-    names = sorted(name for name in totals if name != "round")
-    with (output / "games.csv").open("w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(["game", "finished", *names, *[f"first_round.{name}" for name, _ in USES]])
-        for game in range(len(completed)):
-            writer.writerow([game, int(completed[game]), *[f"{totals[name][game]:g}" for name in names],
-                             *["" if np.isnan(firsts[name][game]) else f"{firsts[name][game]:g}" for name, _ in USES]])
+
+##
+
+def _requested_epochs(config: Mapping[str, Any], available: Mapping[int, Path]) -> list[int]:
+    """config "epochs": a list of checkpoint epochs, or "latest" (the newest checkpoint)."""
+    requested = config.get("epochs", "latest")
+    if isinstance(requested, str):
+        if requested.lower() != "latest":
+            raise ValueError('epochs must be a list of checkpoint epochs or "latest".')
+        return [max(available)]
+    epochs = sorted({int(epoch) for epoch in ([requested] if isinstance(requested, int) else requested)})
+    missing = [epoch for epoch in epochs if epoch not in available]
+    if not epochs or missing:
+        raise FileNotFoundError(
+            f"No checkpoint for epochs {missing or '(none requested)'} "
+            f"(saved: {sorted(available)[:3]} ... {sorted(available)[-3:]})."
+        )
+    return epochs
+
+##
+
+def game_statistics(config: Mapping[str, Any]) -> Path:
+    """Play new games between the agents of each requested checkpoint epoch; returns the output folder.
+
+    Output in <run>/<output folder>[_average]/: epoch_EEEEE/ (summary.csv, summary.json, games.csv)
+    for every epoch, and over all epochs summary.csv (with an epoch column) and
+    game_statistics_values.tex (keys stats.<epoch>.<statistic>). An epoch whose summary.json
+    has the same settings is not played again.
+    """
     from source.project.training.paper_values import method_tag, write_values_tex
 
+    root = Path(__file__).resolve().parents[3]
+    folders = _resolve_runs(config.get("run"), root, config.get("method"))
+    run_dir = folders[0]
+    run_config = yaml.safe_load((run_dir / "run_config.yml").read_text(encoding="utf-8"))
+    available = _checkpoints(folders)
+    if not available:
+        raise FileNotFoundError(f"No checkpoints in {[str(folder) for folder in folders]}.")
+    epochs = _requested_epochs(config, available)
+    average = use_weight_average(config, run_config)
+    settings: dict[str, Any] = {**evaluation_settings(config, run_config), "weights": "average" if average else "current"}
+    if average:
+        # The average starts from the current weights at the first update, so epoch 0 has no file of its own.
+        missing = [epoch for epoch in epochs
+                   if epoch > 0 and not (available[epoch].parent / "ema_agents.msgpack").is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"No ema_agents.msgpack next to the checkpoints of epochs {missing}: the run did not save "
+                'weight averages there. Set "weights": "current".'
+            )
+    output = folders[-1] / f"{config.get('output folder', 'game_statistics')}{'_average' if average else ''}"
+    output.mkdir(parents=True, exist_ok=True)
+    print(f"Game statistics for {run_dir}, epochs {epochs} ({settings['weights']} weights): "
+          f"{settings['games']} games each, top p {settings['top p']}, seed {settings['seed']}", flush=True)
+
+    evaluator: MatchEvaluator | None = None
+    play: Callable[[Any, jax.Array], GameTotals] | None = None
+    # The same game key for every epoch, so epochs differ by their agents only.
+    key = jax.random.fold_in(jax.random.PRNGKey(settings["seed"]), 0x5354)
+    results: dict[int, dict[str, Any]] = {}
+    for epoch in epochs:
+        folder = output / f"epoch_{epoch:05}"
+        saved = folder / "summary.json"
+        if saved.is_file():
+            previous = json.loads(saved.read_text(encoding="utf-8"))
+            if previous.get("settings") == settings:
+                print(f"\nEpoch {epoch}: already played with these settings ({saved}).", flush=True)
+                results[epoch] = previous
+                continue
+            print(f"\nEpoch {epoch}: {saved} has other settings; playing it again.", flush=True)
+        if evaluator is None or play is None:
+            evaluator = MatchEvaluator(run_dir, run_config, settings)
+            play = make_player(evaluator.setup, settings)
+        print(f"\nEpoch {epoch}: playing {settings['games']} games", flush=True)
+        averaged = average and (available[epoch].parent / "ema_agents.msgpack").is_file()
+        agents = evaluator.checkpoint_agents(available[epoch], epoch=None if averaged else epoch, average=averaged)
+        states = {kind: {
+            team: evaluator.templates[kind][team].replace(
+                params=jax.device_put(agents[kind][team]), opt_state=(), step=jnp.asarray(0, dtype=jnp.int32),
+            ) for team in TEAMS
+        } for kind in ("action", "deploy")}
+        totals, firsts, completed = play(states, key)
+        unfinished = int((~completed).sum())
+        if not completed.any():
+            raise RuntimeError(f"Epoch {epoch}: no game finished; nothing to summarize.")
+        if unfinished:
+            print(f"WARNING: {unfinished} of {len(completed)} games did not finish within {settings['max steps']} "
+                  "decisions; they are left out of every statistic (raise \"max steps\").", flush=True)
+        finished = {name: values[completed] for name, values in totals.items()}
+        finished_firsts = {name: values[completed] for name, values in firsts.items()}
+        for name in ("check.unattributed_red_damage", "check.unattributed_blue_damage"):
+            if np.sum(finished[name]):
+                print(f"WARNING: {name} = {np.sum(finished[name]):g}: damage in steps without a weapon of the "
+                      "other team; the weapon attribution may be off.", flush=True)
+        rows = summarize(finished, finished_firsts, evaluator.setup["env"])
+        print(f"\nEpoch {epoch}", flush=True)
+        _print_rows(rows)
+
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_rows_csv(folder / "summary.csv", rows)
+        names = sorted(name for name in totals if name != "round")
+        with (folder / "games.csv").open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["game", "finished", *names, *[f"first_round.{name}" for name, _ in USES]])
+            for game in range(len(completed)):
+                writer.writerow([game, int(completed[game]), *[f"{totals[name][game]:g}" for name in names],
+                                 *["" if np.isnan(firsts[name][game]) else f"{firsts[name][game]:g}"
+                                   for name, _ in USES]])
+        results[epoch] = {
+            "settings": settings, "epoch": epoch, "run": [str(path) for path in folders],
+            "finished_games": int(completed.sum()), "unfinished_games": unfinished, "rows": rows,
+        }
+        saved.write_text(json.dumps(results[epoch], indent=2) + "\n", encoding="utf-8")
+
+    ## Over all epochs
+    combined = [{"epoch": epoch, **row} for epoch in epochs for row in results[epoch]["rows"]]
+    _write_rows_csv(output / "summary.csv", combined)
+    (output / "summary.json").write_text(json.dumps({
+        "settings": settings, "run": [str(path) for path in folders], "epochs": epochs,
+        "results": {str(epoch): results[epoch] for epoch in epochs},
+    }, indent=2) + "\n", encoding="utf-8")
     values = fixed_values("stats", run_dir, run_config)
-    values.update({f"stats.settings.{key}": value for key, value in settings.items()})
-    values["stats.finished_games"] = int(completed.sum())
-    values["stats.unfinished_games"] = unfinished
-    for row in rows:
-        values[f"stats.{row['key']}"] = row["value"]
-        if row["ci_low"] is not None:
-            values[f"stats.{row['key']}.ci_low"] = row["ci_low"]
-            values[f"stats.{row['key']}.ci_high"] = row["ci_high"]
+    values.update({f"stats.settings.{name}": value for name, value in settings.items()})
+    values.update({f"stats.epochs.{index}": epoch for index, epoch in enumerate(epochs)})
+    for epoch in epochs:
+        values[f"stats.{epoch}.finished_games"] = results[epoch]["finished_games"]
+        values[f"stats.{epoch}.unfinished_games"] = results[epoch]["unfinished_games"]
+        for row in results[epoch]["rows"]:
+            values[f"stats.{epoch}.{row['key']}"] = row["value"]
+            if row["ci_low"] is not None:
+                values[f"stats.{epoch}.{row['key']}.ci_low"] = row["ci_low"]
+                values[f"stats.{epoch}.{row['key']}.ci_high"] = row["ci_high"]
     write_values_tex(output / "game_statistics_values.tex", values, method=method_tag(run_config), header=(
-        f"Game statistics of {run_dir} epoch {epoch} ({settings['weights']} weights), "
-        f"{int(completed.sum())} finished games, top p {settings['top p']}\n"
-        "stats.<use>.per_game: mean uses per game (.ci_low/.ci_high: 95% interval); .first_round: mean round of\n"
-        "the first use; stats.rate.*: % of the denominator in summary.csv; stats.kill.*: kills and losses."
+        f"Game statistics of {run_dir}, epochs {epochs} ({settings['weights']} weights), "
+        f"{settings['games']} games per epoch, top p {settings['top p']}\n"
+        "stats.<epoch>.<use>.per_game: mean uses per game (.ci_low/.ci_high: 95% interval); .first_round: mean\n"
+        "round of the first use; stats.<epoch>.rate.*: % of the denominator in summary.csv; stats.<epoch>.kill.*."
     ))
-    print(f"\nWrote {output / 'summary.csv'}, summary.json, games.csv and game_statistics_values.tex", flush=True)
+    print(f"\nWrote {output / 'summary.csv'}, summary.json and game_statistics_values.tex "
+          f"(per epoch: {output}/epoch_EEEEE/)", flush=True)
     return output
 
 ############################################################################################################################
