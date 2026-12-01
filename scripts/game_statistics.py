@@ -30,9 +30,9 @@ def main() -> None:
         # Checkpoint epochs: at each, that epoch's BLUE and RED agents play `games` games.
         # "latest" = the newest checkpoint only.
         "epochs": [100, 200, 500, 2000, 4000],
-        # "auto" = the run's weight averaging/evaluate setting, "average" = the EMA weights saved
-        # next to the checkpoint, "current" = the trained weights.
-        "weights": "auto",
+        # "current" = the trained agent in the checkpoint. ("average" = the weight average over the
+        # last ~10 epochs that some runs save next to it; "auto" = whatever the run's config says.)
+        "weights": "current",
 
         "games": 1024,
         # Nucleus sampling of the action policies: 1.0 = sample the full distribution.

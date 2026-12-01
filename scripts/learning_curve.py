@@ -33,6 +33,9 @@ def main() -> None:
         "last opponent epoch": None,
 
         "games": 128,
+        # "current" = the trained agent in each checkpoint. ("average" = the weight average over the
+        # last ~10 epochs that some runs save next to it; "auto" = whatever the run's config says.)
+        "weights": "current",
         # Nucleus sampling of the action policies in the evaluation games (1.0 = the full
         # distribution); the same as the game statistics and the runs' own evaluation.
         "top p": 0.95,

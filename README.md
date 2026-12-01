@@ -297,9 +297,9 @@ rules and reports a 2.5× faster iteration.
 - The average is saved as `epoch_N/ema_agents.msgpack` next to each checkpoint, and restored on resume.
 - The paper averages with 0.999 per gradient step over millions of steps. We take far fewer steps,
   so the average is per epoch; 0.9 covers about the last 10 epochs.
-- With `evaluate: True`:
-  - the population search's cross-play uses the averaged weights;
-  - the learning curve does too (its `"weights": "auto"`; `"average"` or `"current"` force a choice).
+- With `evaluate: True`, the population search's cross-play uses the averaged weights.
+- The learning curve and game statistics use the trained (current) weights: their `"weights"` is
+  `"current"` (since 2026-12-01; `"average"` uses the saved average, `"auto"` follows `evaluate`).
 - The best-response runs always use current weights, since the responder trains against them.
 - The in-training tests (against initial and prior agents, and the best response) also use current
   weights.
@@ -405,8 +405,7 @@ final checkpoint of each response is kept, since each one is about 300 MB.
 
 `python -m scripts.game_statistics --method ataraxos --run y26_w48/06_Sunday/001` plays new games
 (default 1024) between both teams' agents at each of the `epochs` (default 100, 200, 500, 2000, 4000;
-`"latest"` = the newest checkpoint; `weights` as
-for learning curves) with `top p` = 0.95 (set in the script, or `--top-p`), and reports per game how
+`"latest"` = the newest checkpoint; the trained weights, `"weights": "current"`) with `top p` = 0.95 (set in the script, or `--top-p`), and reports per game how
 the agents use their sensors and weapons:
 
 - for every use: the mean number of uses per game (95% interval) and the mean round of the first use. BLUE: LFAS, MTLS, Merlin and Wildcat launch attempts and successful launches, search and
