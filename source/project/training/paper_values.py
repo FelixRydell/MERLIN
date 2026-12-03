@@ -95,13 +95,18 @@ def method_tag(run_config: Mapping[str, Any]) -> str:
 
 ##
 
-def write_values_tex(path: Path, values: Mapping[str, Any], *, method: str, header: str = "") -> None:
-    """Write every value as \\expandafter\\gdef\\csname val@<method>.<key>\\endcsname{<value>}."""
-    if not method or "." in method:
+def write_values_tex(path: Path, values: Mapping[str, Any], *, method: str | None, header: str = "") -> None:
+    """Write every value as \\expandafter\\gdef\\csname val@<method>.<key>\\endcsname{<value>}.
+
+    method=None: the file holds several methods and every key already starts with its tag.
+    """
+    if method is not None and (not method or "." in method):
         raise ValueError("method must be a tag such as 'ppo' or 'ata' (see method_tag).")
+    prefix = "" if method is None else f"{method}."
     lines = ["% Generated file: do not edit; it is overwritten by the next run."]
     lines += [f"% {line}" for line in header.splitlines()]
-    lines.append(f"% Every key starts with the method tag {method!r}: \\val{{{method}.<key>}}.")
+    if method is not None:
+        lines.append(f"% Every key starts with the method tag {method!r}: \\val{{{method}.<key>}}.")
     lines += [
         "% Use: \\input{this file} and",
         "%   \\newcommand{\\val}[1]{\\ifcsname val@#1\\endcsname\\csname val@#1\\endcsname",
@@ -110,7 +115,7 @@ def write_values_tex(path: Path, values: Mapping[str, Any], *, method: str, head
     ]
     for key in sorted(values):
         lines.append(
-            f"\\expandafter\\gdef\\csname val@{method}.{tex_key(key)}\\endcsname{{{format_value(values[key])}}}"
+            f"\\expandafter\\gdef\\csname val@{prefix}{tex_key(key)}\\endcsname{{{format_value(values[key])}}}"
         )
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")

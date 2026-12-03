@@ -434,6 +434,27 @@ game); over all epochs `summary.csv` (with an epoch column), `summary.json` and
 `\val{ata.stats.2000.kill.kilo.probability}`; rates in %). All epochs play the same game seed, and
 the game collector is compiled once. A rerun skips epochs already played with the same settings.
 
+## Cross-play between the methods (`scripts/method_cross_play.py`)
+
+`python -m scripts.method_cross_play --ppo y26_w48/03_Thursday/005 --ata y26_w48/06_Sunday/001` plays
+a PPO run against an Ataraxos run (default `latest` of each). At each of the `epochs` (default 100,
+200, 500, 2000, 4000), agents of that same epoch play four matches of 1024 games with `top p` 0.95:
+PPO BLUE vs Ataraxos RED, Ataraxos BLUE vs PPO RED, and each method's BLUE against its own RED. Both
+runs need a checkpoint at every epoch, and must have been trained with the same game rules
+(`configs/environment`).
+
+Results go to `runs/method_cross_play/ppo_<run>__ata_<run>/`: `method_cross_play.csv` and `.json` (one
+row per match), `matches.jsonl` (a rerun plays only the matches missing for its settings) and
+`method_cross_play_values.tex`. In its keys the part after `@` is `<BLUE>-<RED>`, or one tag for a
+method against itself. All rates are in % over finished games, with `.ci_low` and `.ci_high`:
+
+| Key | Meaning |
+|---|---|
+| `\val{ppo-ata.cross.4000.blue_win_rate}` | PPO BLUE vs Ataraxos RED: BLUE wins (`.red_win_rate`: RED wins) |
+| `\val{ata-ppo.cross.4000.blue_win_rate}` | Ataraxos BLUE vs PPO RED: BLUE wins |
+| `\val{ppo.cross.4000.blue_win_rate}`, `\val{ata.cross...}` | that method's BLUE vs its own RED |
+| `\val{ata.cross.4000.head_to_head}`, `\val{ppo.cross...}` | the method's win rate over both cross-play directions |
+
 ## Values for the paper (`pbt_values.tex`)
 
 After every generation, the population search rewrites `runs/pbt/<run>/pbt_values.tex`. It holds one
@@ -444,7 +465,7 @@ After every generation, the population search rewrites `runs/pbt/<run>/pbt_value
 ```
 
 Every key in every values file (`pbt_values.tex`, `learning_curve_values.tex`,
-`best_response_values.tex`, `game_statistics_values.tex`) starts with the run's method tag: `ppo`
+`best_response_values.tex`, `game_statistics_values.tex`, `method_cross_play_values.tex`) starts with the run's method tag: `ppo`
 (PPO baseline) or `ata` (Ataraxos), so values of both methods can be loaded into one paper. A run
 with different methods per team gets `<BLUE tag>-<RED tag>`, e.g. `ata-ppo`. The keys in the table
 below are written without the tag. Values files written before 2026-12-01 have no tag.

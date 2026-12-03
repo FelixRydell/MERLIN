@@ -56,7 +56,8 @@ def _resolve_runs(
     runs = root / "runs"
     if method is not None:
         if not isinstance(method, str) or not method or method == "pbt" or not (runs / method).is_dir():
-            available = sorted(path.name for path in runs.iterdir() if path.is_dir() and path.name != "pbt") \
+            available = sorted(path.name for path in runs.iterdir()
+                               if path.is_dir() and path.name not in ("pbt", "method_cross_play")) \
                 if runs.is_dir() else []
             raise FileNotFoundError(f"method {method!r}: no folder runs/{method}. Run folders exist for {available}.")
     if run is None or (isinstance(run, str) and run.strip().lower() == "latest"):
@@ -220,6 +221,17 @@ def _write_curve_tex(path: Path, rows, settings, frozen_epochs, interval, run_di
 
 ##
 
+def mixed_setup(blue: Mapping[str, Any], red: Mapping[str, Any]) -> dict[str, Any]:
+    """BLUE's agents and callbacks (and everything shared) from one setup, RED's from another."""
+    setup = dict(blue)
+    for key in ("train_states_deploy", "train_states_action"):
+        setup[key] = {"BLUE": blue[key]["BLUE"], "RED": red[key]["RED"]}
+    for key in ("get_obs_R", "get_dummy_hist_R", "infer_sample_dep_R", "infer_evaluate_dep_R"):
+        setup[key] = red[key]
+    return setup
+
+##
+
 def setup_from_run(run_dir: Path, run_config: Mapping[str, Any]) -> dict[str, Any]:
     """Agent templates and callbacks of a run's methods, from the run's saved configs (no reward heuristics)."""
     from source.project.training.train import _method_setup
@@ -237,12 +249,7 @@ def setup_from_run(run_dir: Path, run_config: Mapping[str, Any]) -> dict[str, An
 
     setup = build(setup_blue, blue)
     if red != blue:
-        other = build(_method_setup(red)[1], red)
-        setup = dict(setup)
-        for key in ("train_states_deploy", "train_states_action"):
-            setup[key] = {"BLUE": setup[key]["BLUE"], "RED": other[key]["RED"]}
-        for key in ("get_obs_R", "get_dummy_hist_R", "infer_sample_dep_R", "infer_evaluate_dep_R"):
-            setup[key] = other[key]
+        setup = mixed_setup(setup, build(_method_setup(red)[1], red))
     return {**setup, "env": env}
 
 ##
@@ -276,14 +283,19 @@ class MatchEvaluator:
     """Plays BLUE agents against RED agents of one run, built from the run's own saved configs.
 
     Agents are {"action": {team: params}, "deploy": {team: params}} on the CPU.
+    setup: use this one instead of building the run's own (mixed_setup, for teams from two runs).
     """
 
-    def __init__(self, run_dir: Path, run_config: Mapping[str, Any], settings: Mapping[str, Any]):
+    def __init__(
+        self, run_dir: Path, run_config: Mapping[str, Any], settings: Mapping[str, Any],
+        *, setup: Mapping[str, Any] | None = None,
+    ):
         from source.project.methods.ppo_baseline.rollout_adapter import make_ppo_rollout_callbacks
         from source.project.training.evaluation import make_evaluate_agents
 
         jax.config.update("jax_default_matmul_precision", "highest")
-        setup = setup_from_run(run_dir, run_config)
+        if setup is None:
+            setup = setup_from_run(run_dir, run_config)
         env = setup["env"]
         self.setup = setup  # env, callbacks and templates, for other collectors (game_statistics.py)
         self.templates ={"action": setup["train_states_action"], "deploy": setup["train_states_deploy"]}
