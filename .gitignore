@@ -7,3 +7,13 @@ __pycache__/
 .merlin_backups/
 .venv/
 runs/
+
+# Editors, OS and Python build files
+.vscode/
+.idea/
+.DS_Store
+*.egg-info/
+.ipynb_checkpoints/
+
+# Backups written by the GUI's environment preparation script
+*.before_gui

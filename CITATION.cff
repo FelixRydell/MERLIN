@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use MERLIN, please cite the paper below."
+title: "MERLIN"
+type: software
+license: MIT
+repository-code: "https://github.com/FelixRydell/MERLIN"
+authors:
+  - family-names: Rydell
+    given-names: Felix
+    affiliation: "Swedish Defence Research Agency (FOI)"
+  - family-names: Cohen
+    given-names: Mika
+    affiliation: "Swedish Defence Research Agency (FOI)"
+preferred-citation:
+  type: report
+  title: "MERLIN: A Benchmark for Adversarial Decision-Making under Imperfect Information"
+  authors:
+    - family-names: Rydell
+      given-names: Felix
+    - family-names: Cohen
+      given-names: Mika
+  institution:
+    name: "Swedish Defence Research Agency (FOI)"
+  year: 2026

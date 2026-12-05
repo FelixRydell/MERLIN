@@ -1,0 +1,15 @@
+# Tested with Python 3.13. For a CPU-only install, replace jax[cuda12] with jax.
+jax[cuda12]==0.12.1
+flax==0.12.12
+optax==0.2.9
+orbax-checkpoint==0.12.12
+numpy==2.5.5
+PyYAML==6.0.4
+msgpack==1.2.4
+
+# Optional: MP4 replays (scripts/visualize_game.py) also need an ffmpeg executable with libx264.
+# matplotlib
+
+# Optional: browser interface (docs/gui.md).
+# fastapi
+# uvicorn

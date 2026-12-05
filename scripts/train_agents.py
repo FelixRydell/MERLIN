@@ -71,7 +71,7 @@ def main() -> None:
             # run time by free RAM ("member memory gib" each, a member peaks at
             # about 8 GiB) and by GPU memory ("member gpu memory gib" + 0.5 each:
             # 3.5 fits 2 on a 12 GB GPU; on a 24 GB GPU 5 fits 3 and <= 4 fits 4).
-            # See the README.
+            # See docs/training.md.
             "parallel members": 4,
             "member gpu memory gib": 4.5,
             # Continue a crashed search: its folder relative to runs/pbt, e.g.
